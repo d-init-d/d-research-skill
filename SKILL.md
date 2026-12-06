@@ -211,8 +211,7 @@ Default crawl limits: depth 2, 30 pages/domain, 100 total, 1000 ms delay, robots
 
 Browser-first priority: integrated host browser (`adapters/generic-browser.md`:
 IDE browser subagent, Chrome DevTools MCP, CUA, or CDP) OR `adapters/playwright.md`.
-Other adapters: `adapters/fetch-only.md`, `adapters/web-search-only.md`,
-`adapters/graphql.md`, `adapters/citation-resolver.md`, `adapters/translation.md`.
+Other adapters: `adapters/fetch-only.md`, `adapters/web-search-only.md`, `adapters/graphql.md`, `adapters/citation-resolver.md`, `adapters/translation.md`, `adapters/subagent-handoff.md`, `adapters/antigravity.md`, `adapters/gemini-task.md`.
 
 Prefer whichever live browser (host or Playwright) works cleanly; log host browser
 captures with `scripts/execution_evidence.py record`, else fall back to fetch/search.
@@ -314,10 +313,10 @@ Tampered ledgers with stale HMAC sidecars must fail every release gate.
 Scripts under `scripts/` are optional. Key entry points:
 
 - Browser/evidence: `scripts/browser_interaction.mjs`, `scripts/execution_evidence.py`, `scripts/playwright_probe.mjs`, `scripts/playwright_extract.mjs`, `scripts/playwright_crawl.mjs`
-- Plan/report: `scripts/research_plan.py`, `scripts/report_render.py`, `scripts/evidence_ledger.py`, `scripts/fast_evaluator.py`
+- Plan/report: `scripts/research_plan.py` (`prepare`, `verify-research`, `verify-release`, `ledger_shard`), `scripts/report_render.py`, `scripts/evidence_ledger.py` (`append`, `merge`, `import-payload`, `causal-export`), `scripts/fast_evaluator.py`
 - Controller/reconciliation: `scripts/research_controller.py`, `scripts/reconciliation.py`, `scripts/lineage_tracker.py`
 - Investigation policy: `scripts/investigation_policy.py`
-- Network: `scripts/api_fetch.mjs`, `scripts/web_search.mjs`, `scripts/http_cache.py`
+- Network: `scripts/api_fetch.mjs`, `scripts/web_search.mjs` (`--federated-profile general|academic|technical|social`), `scripts/http_cache.py`
 - Academic: `scripts/citation_export.py`, `scripts/citation_render.py`, `scripts/citation_resolver.py`
 - Social/archive: `scripts/social_adapters.py`, `scripts/social_snapshot.py`, `scripts/wayback.py`
 - Quality: `scripts/score_source.py`, `scripts/run_dogfood.py`, `scripts/check_contract.py`

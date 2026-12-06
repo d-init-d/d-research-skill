@@ -219,6 +219,94 @@ def _numeric_tokens(text: str) -> set[str]:
     return set(re.findall(r"\d+(?:[.,:/-]\d+)*%?", norm))
 
 
+def _canonical_quantities(text: str) -> set[str]:
+    """Normalize decimal commas, thousand separators, bps/% equivalents, and EN/VI multipliers."""
+    norm = normalize(text)
+    out: set[str] = set(_numeric_tokens(text))
+
+    # Basis points <-> percentage points equivalence (50 bps <-> 0.5%)
+    for match in re.finditer(r"([+-]?\d+(?:[.,]\d+)?)\s*(?:bps|basis\s+points?|điểm\s+cơ\s+bản)\b", norm):
+        num = float(match.group(1).replace(",", "."))
+        pct = num / 100.0
+        out.add(f"pct:{pct:g}%")
+        out.add(f"num:{pct:g}")
+
+    for match in re.finditer(r"([+-]?\d+(?:[.,]\d+)?)\s*(?:%|percent\b|phần\s+trăm\b|điểm\s+phần\s+trăm\b)", norm):
+        num = float(match.group(1).replace(",", "."))
+        out.add(f"pct:{num:g}%")
+        out.add(f"num:{num:g}")
+
+    # Scale multipliers (million / triệu, billion / tỷ)
+    for match in re.finditer(r"([+-]?\d+(?:[.,]\d+)?)\s*(billion|tỷ|million|triệu)\b", norm):
+        val = float(match.group(1).replace(",", "."))
+        unit = match.group(2)
+        mult = 1e9 if unit in {"billion", "tỷ"} else 1e6
+        out.add(f"num:{val * mult:g}")
+
+    # Plain decimals / thousand-separated numbers (skip multi-part dates/versions like 3.4.1 or 2026-12-01)
+    for match in re.finditer(r"(?<![./:-])\b(\d+(?:[.,]\d+)*)\b(?![./:-])", norm):
+        tok = match.group(1)
+        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", tok):
+            out.add("num:" + tok.replace(".", "").replace(",", ""))
+        elif tok.count(",") == 1 and "." not in tok:
+            try:
+                out.add(f"num:{float(tok.replace(',', '.')):g}")
+            except ValueError:
+                pass
+        elif tok.count(".") == 1 and "," not in tok:
+            try:
+                out.add(f"num:{float(tok):g}")
+            except ValueError:
+                pass
+        elif tok.isdigit():
+            out.add(f"num:{int(tok)}")
+    return out
+
+
+_BILINGUAL_CONCEPT_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"federal", "reserve", "fed", "central", "bank", "ngân", "hàng", "trung", "ương", "nhnn"}),
+    frozenset({"rate", "interest", "policy", "lãi", "suất", "điều", "hành"}),
+    frozenset({"raise", "raised", "raises", "increase", "increased", "increases", "hike", "hiked", "tăng", "nâng"}),
+    frozenset({"cut", "cuts", "reduce", "reduced", "reduces", "lower", "lowered", "decrease", "giảm", "hạ"}),
+    frozenset({"inflation", "cpi", "lạm", "phát"}),
+    frozenset({"gdp", "output", "growth", "tăng", "trưởng", "sản", "lượng"}),
+    frozenset({"unemployment", "jobless", "thất", "nghiệp"}),
+    frozenset({"revenue", "sales", "doanh", "thu"}),
+    frozenset({"profit", "earnings", "lợi", "nhuận"}),
+    frozenset({"price", "prices", "cost", "giá", "chi", "phí"}),
+    frozenset({"release", "released", "version", "phát", "hành", "phiên", "bản"}),
+    frozenset({"emission", "emissions", "co2", "phát", "thải"}),
+    frozenset({"temperature", "warming", "nhiệt", "độ", "nóng"}),
+    frozenset({"debt", "deficit", "nợ", "thâm", "hụt"}),
+    frozenset({"reserve", "reserves", "dự", "trữ"}),
+    frozenset({"export", "exports", "xuất", "khẩu"}),
+    frozenset({"import", "imports", "nhập", "khẩu"}),
+)
+
+
+def _concept_ids(text: str) -> set[int]:
+    tokens = _content_tokens(text)
+    matched: set[int] = set()
+    for idx, group in enumerate(_BILINGUAL_CONCEPT_GROUPS):
+        if tokens & group:
+            matched.add(idx)
+    return matched
+
+
+def _quantities_compatible(claim_q: set[str], source_q: set[str], claim_raw_nums: set[str], source_raw_nums: set[str]) -> bool:
+    if not claim_raw_nums:
+        return True
+    if claim_raw_nums <= source_raw_nums:
+        return True
+    # Every raw numeric token in claim must find at least one canonical equivalent in source_q
+    for raw in claim_raw_nums:
+        canon_raw = _canonical_quantities(raw)
+        if not (canon_raw & source_q):
+            # Also check bps/% form parsed with its trailing context from claim_q
+            return False
+    return True
+
+
 def _has_negator(text: str) -> bool:
     expanded = _expand_negation_contractions(normalize(text))
     return bool(re.search(r"\b(?:not|never|no|false|incorrect|không|chưa|chẳng|sai|bác bỏ)\b", expanded))
@@ -255,6 +343,8 @@ def assess_paraphrase_grounding(source: str, statement: str) -> dict[str, Any]:
     claim_clean = re.sub(r"\[C\d+\]", "", statement)
     claim_tokens = _content_tokens(claim_clean)
     claim_nums = _numeric_tokens(claim_clean)
+    claim_quant = _canonical_quantities(claim_clean)
+    claim_concepts = _concept_ids(claim_clean)
     claim_neg = _has_negator(claim_clean)
     if not claim_tokens and not claim_nums:
         return {
@@ -268,6 +358,10 @@ def assess_paraphrase_grounding(source: str, statement: str) -> dict[str, Any]:
     best_overlap = 0.0
     best_sentence = ""
     best_nums: set[str] = set()
+    best_quant: set[str] = set()
+    best_concept_hits = 0
+    best_cross_sentence = ""
+    best_cross_quant: set[str] = set()
     clean_sentences = [
         sentence
         for sentence in _sentences(source)
@@ -286,10 +380,21 @@ def assess_paraphrase_grounding(source: str, statement: str) -> dict[str, Any]:
             best_overlap = overlap
             best_sentence = sentence
             best_nums = _numeric_tokens(sentence)
+            best_quant = _canonical_quantities(sentence)
+        if claim_concepts:
+            c_hits = len(claim_concepts & _concept_ids(sentence))
+            if c_hits > best_concept_hits:
+                best_concept_hits = c_hits
+                best_cross_sentence = sentence
+                best_cross_quant = _canonical_quantities(sentence)
 
     if best_overlap >= 0.5:
         sent_neg = _has_negator(best_sentence)
-        numeric_ok = claim_nums <= best_nums
+        numeric_ok = (claim_nums <= best_nums) or (bool(claim_quant) and (claim_quant & best_quant) == claim_quant) or _quantities_compatible(claim_quant, best_quant, claim_nums, best_nums)
+        if not numeric_ok and claim_quant and best_quant:
+            # Handle unit conversions where bps in claim/source maps to pct:X% in best_quant
+            claim_pcts = {q for q in claim_quant if q.startswith("pct:") or q.startswith("num:")}
+            numeric_ok = bool(claim_pcts) and claim_pcts.issubset(best_quant)
         if sent_neg != claim_neg:
             return {
                 "status": "contradicted",
@@ -315,12 +420,25 @@ def assess_paraphrase_grounding(source: str, statement: str) -> dict[str, Any]:
                 "numeric_match": True,
             }
 
+    if best_cross_sentence and best_concept_hits >= 2 and claim_quant:
+        sent_neg = _has_negator(best_cross_sentence)
+        quant_tokens = {q for q in claim_quant if q.startswith(("pct:", "num:"))}
+        quant_ok = bool(quant_tokens) and quant_tokens.issubset(best_cross_quant)
+        if quant_ok and sent_neg == claim_neg:
+            return {
+                "status": "paraphrase_supported",
+                "reason": "cross_lingual_quantity_and_concept_overlap",
+                "excerpt": best_cross_sentence,
+                "token_overlap": round(best_overlap, 4),
+                "numeric_match": True,
+            }
+
     return {
         "status": "ungrounded_requires_review",
         "reason": "insufficient_paraphrase_support",
         "excerpt": best_sentence,
         "token_overlap": round(best_overlap, 4),
-        "numeric_match": claim_nums <= best_nums if best_sentence else False,
+        "numeric_match": (claim_nums <= best_nums) if best_sentence else False,
     }
 
 

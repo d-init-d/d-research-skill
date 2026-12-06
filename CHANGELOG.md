@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.10.0-rc.1] - 2026-12-06
+
+### Added
+- Freeze [v3.10.0 release notes](docs/release-v3.10.0.md) and [v3.10.0-rc.1 release notes](docs/release-v3.10.0-rc.1.md) inside the candidate package inventory before stable promotion.
+- **Cross-Platform Multi-Agent Ledger & Sharding (`scripts/evidence_ledger.py`, `scripts/research_plan.py`, `adapters/subagent-handoff.md`)**: Added locked `append` (`msvcrt`/`fcntl` `.lock` sidecar), atomic CSV rewrites, sequential `claim_id` generation, R0 policy + convenience metadata defaults (`--fill-defaults`), deterministic `merge`, structured `import-payload`, and `causal-export` (`d-research.causal-claims/v1`), plus `ledger_shard` task annotations and portable-path checks in `research_plan.py`.
+- **Zero-Key Academic/Code Search & Federated Profiles (`scripts/web_search.mjs`)**: Added keyless `github`, `arxiv`, `semantic-scholar`, and `europepmc` search providers, keyed `tavily` and `serper` connectors, `--federated-profile` (`general|academic|technical|social`), and expanded `redactSecrets()` coverage.
+- **Cross-Lingual Grounding, General Reconciliation & Embeddings (`scripts/source_grounding.py`, `scripts/reconciliation.py`, `scripts/embed_corpus.py`)**: Added canonical quantity/unit normalization (`bps`, `%`, comma decimals) and EN↔VI concept overlap in `assess_paraphrase_grounding()`, replaced fixture-specific literals with general keyword taxonomies and metric-context-aware same-branch contradiction checks in `reconciliation.py`, and added `gemini` and `ollama` embedding backends with explicit `lexical_fallback` warnings.
+- **Macro CLIs & Host Adapters (`scripts/research_plan.py`, `adapters/antigravity.md`, `adapters/gemini-task.md`)**: Added `prepare`, `verify-research`, and `verify-release` workflow subcommands and dedicated host adapter guides for Antigravity and Gemini Task Mode.
+
 ## [3.9.0] - 2026-11-26
 
 Official stable release of Contraction-Aware & Multi-Sentence Source Grounding,
@@ -1661,7 +1670,8 @@ git push origin v2.1.0 bench/v2.1 v3.0.0
   evidence-ledger schema, anti-bot fallback chain, citation export,
   systematic-review protocol, and PRISMA flow template.
 
-[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.9.0...HEAD
+[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.10.0-rc.1...HEAD
+[3.10.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0-rc.1
 [3.9.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.9.0
 [3.9.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.9.0-rc.1
 [3.8.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.8.0

@@ -27,15 +27,19 @@ whose ``prov_activity_id`` exists and is non-empty.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import csv
 import hashlib
 import hmac
 import io
+import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Iterator
 
 FIELDS_BASE = [
     "claim_id",
@@ -2042,6 +2046,564 @@ def self_test() -> int:
     return 0
 
 
+@contextmanager
+def _locked_ledger(target: Path) -> Iterator[None]:
+    """Acquire an exclusive advisory lock beside *target* across POSIX and Windows."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.with_suffix(target.suffix + ".lock")
+    with lock_path.open("a+b") as lock_fh:
+        if os.name == "nt":
+            import msvcrt  # type: ignore[import-not-found]
+
+            lock_fh.seek(0)
+            if lock_path.stat().st_size == 0:
+                lock_fh.write(b"\0")
+                lock_fh.flush()
+                lock_fh.seek(0)
+            msvcrt.locking(lock_fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_fh.seek(0)
+                msvcrt.locking(lock_fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp_path = Path(tmp.name)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _render_csv(fieldnames: list[str], rows: list[dict[str, str]]) -> str:
+    buf = io.StringIO()
+    writer = csv.DictWriter(
+        buf, fieldnames=fieldnames, lineterminator="\n", quoting=csv.QUOTE_MINIMAL
+    )
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({k: str(row.get(k) or "").strip() for k in fieldnames})
+    return buf.getvalue()
+
+
+def _apply_row_convenience_defaults(row: dict[str, str]) -> dict[str, str]:
+    """Populate safe convenience metadata defaults only when cells are blank."""
+    out = dict(row)
+    rec_type = (out.get("record_type") or "").strip().lower() or "claim"
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    has_url = bool((out.get("source_url") or "").strip())
+    defaults = {
+        "date_accessed": today_utc,
+        "access_method": "http_get" if has_url else "agent_ledger",
+        "contradiction": "none",
+    }
+    if rec_type in {"claim", "lead"}:
+        defaults["date_published"] = "unknown"
+        defaults["source_type"] = "secondary"
+    if rec_type == "claim":
+        defaults["confidence"] = "medium"
+    for key, val in defaults.items():
+        if not (out.get(key) or "").strip():
+            out[key] = val
+    return out
+
+
+def _apply_r0_policy_defaults(row: dict[str, str]) -> dict[str, str]:
+    """Populate conservative R0 public defaults only when policy cells are empty."""
+    out = dict(row)
+    rec_type = (out.get("record_type") or "").strip().lower() or "claim"
+    out["record_type"] = rec_type
+    defaults = {
+        "source_access_class": "standard_public",
+        "subject_class": "event",
+        "purpose_category": "general_research",
+        "policy_tier": "R0",
+        "data_sensitivity": "public",
+        "discovery_disposition": (
+            "evidence"
+            if rec_type == "claim"
+            else "lead_only"
+            if rec_type == "lead"
+            else "context_only"
+        ),
+        "reporting_disposition": (
+            "main_findings"
+            if rec_type == "claim"
+            else "non_official_unverified_leads"
+            if rec_type == "lead"
+            else "context_only"
+        ),
+        "redaction_class": "none",
+    }
+    for key, val in defaults.items():
+        if not (out.get(key) or "").strip():
+            out[key] = val
+    return out
+
+
+def _next_claim_id(existing_ids: set[str], prefix: str) -> str:
+    clean_prefix = re.sub(r"[^A-Za-z0-9_-]", "", prefix) or "C"
+    idx = 1
+    while True:
+        candidate = f"{clean_prefix}-{idx:03d}" if not clean_prefix.endswith("-") else f"{clean_prefix}{idx:03d}"
+        if candidate not in existing_ids:
+            return candidate
+        idx += 1
+
+
+def _load_row_payload(raw_arg: str) -> dict[str, Any]:
+    if raw_arg == "-":
+        raw_text = sys.stdin.read()
+    elif raw_arg.startswith("@"):
+        raw_text = Path(raw_arg[1:]).read_text(encoding="utf-8")
+    else:
+        raw_text = raw_arg
+    parsed = json.loads(raw_text)
+    if not isinstance(parsed, dict):
+        raise ValueError("row JSON payload must decode to an object")
+    return parsed
+
+
+def append_ledger_row(
+    file: Path,
+    row_data: dict[str, Any],
+    *,
+    id_prefix: str = "C",
+    fill_defaults: bool = False,
+) -> tuple[int, str]:
+    """Validate and atomically append a row to *file* under an exclusive lock."""
+    with _locked_ledger(file):
+        if file.is_file():
+            with file.open(newline="", encoding="utf-8") as fh:
+                reader = csv.DictReader(fh)
+                active_fields = _match_fieldnames(
+                    list(reader.fieldnames) if reader.fieldnames else None
+                )
+                if active_fields is None:
+                    print(
+                        f"error: unsupported ledger header in {file}: {reader.fieldnames}",
+                        file=sys.stderr,
+                    )
+                    return 1, ""
+                rows = [
+                    {k: (r.get(k) or "").strip() for k in active_fields}
+                    for r in reader
+                ]
+        else:
+            active_fields = list(FIELDS_V3_3)
+            rows = []
+
+        existing_ids = {r.get("claim_id", "") for r in rows if r.get("claim_id")}
+        clean_row: dict[str, str] = {
+            k: ("" if row_data.get(k) is None else str(row_data.get(k)).strip())
+            for k in active_fields
+        }
+        if fill_defaults:
+            clean_row = _apply_row_convenience_defaults(clean_row)
+            if active_fields == FIELDS_V3_3:
+                clean_row = _apply_r0_policy_defaults(clean_row)
+        claim_id = clean_row.get("claim_id", "")
+        if not claim_id or claim_id in existing_ids:
+            claim_id = _next_claim_id(existing_ids, id_prefix)
+            clean_row["claim_id"] = claim_id
+
+        candidate_text = _render_csv(active_fields, [*rows, clean_row])
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=file.parent if file.parent.exists() else None,
+            prefix=".ledger-append-check-",
+            suffix=".csv",
+            delete=False,
+        ) as check_fh:
+            check_fh.write(candidate_text)
+            check_path = Path(check_fh.name)
+        try:
+            err_buf = io.StringIO()
+            old_stderr, old_stdout = sys.stderr, sys.stdout
+            sys.stderr, sys.stdout = err_buf, io.StringIO()
+            try:
+                rc = validate_ledger(check_path)
+            finally:
+                sys.stderr, sys.stdout = old_stderr, old_stdout
+            if rc != 0:
+                msg = err_buf.getvalue().strip()
+                if msg:
+                    print(msg, file=sys.stderr)
+                return 1, ""
+        finally:
+            check_path.unlink(missing_ok=True)
+
+        _atomic_write_text(file, candidate_text)
+        print(f"appended {claim_id} -> {file}")
+        return 0, claim_id
+
+
+def _sanitize_shard_prefix(path: Path, index: int) -> str:
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "-", path.stem).strip("-_")
+    if stem.lower().endswith(".ledger"):
+        stem = stem[:-7]
+    return stem or f"S{index}"
+
+
+def merge_ledgers(
+    inputs: list[Path],
+    out: Path,
+    *,
+    dedup: bool = True,
+    receipt_out: Path | None = None,
+) -> int:
+    """Validate, upcast to 37-column v3.3, namespace colliding IDs, and merge shards."""
+    if not inputs:
+        print("error: at least one input shard is required", file=sys.stderr)
+        return 1
+
+    merged_rows: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    seen_dedup_keys: set[tuple[str, str, str, str]] = set()
+    id_remaps: list[dict[str, str]] = []
+    skipped_duplicates = 0
+    input_summaries: list[dict[str, Any]] = []
+
+    for idx, shard_path in enumerate(inputs, start=1):
+        if not shard_path.is_file():
+            print(f"error: shard not found: {shard_path}", file=sys.stderr)
+            return 1
+        if validate_ledger(shard_path) != 0:
+            return 1
+        with shard_path.open(newline="", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            active = _match_fieldnames(
+                list(reader.fieldnames) if reader.fieldnames else None
+            )
+            if active is None:
+                return 1
+            raw_rows = list(reader)
+
+        prefix = _sanitize_shard_prefix(shard_path, idx)
+        shard_id_map: dict[str, str] = {}
+        shard_rows: list[dict[str, str]] = []
+        for raw in raw_rows:
+            row = {k: (raw.get(k) or "").strip() for k in FIELDS_V3_3}
+            if active != FIELDS_V3_3:
+                row = _apply_r0_policy_defaults(row)
+            orig_id = row["claim_id"]
+            new_id = orig_id
+            if new_id in seen_ids or new_id in shard_id_map.values():
+                new_id = _next_claim_id(
+                    seen_ids | set(shard_id_map.values()),
+                    f"{prefix}-{orig_id}",
+                )
+                id_remaps.append(
+                    {"shard": str(shard_path), "from": orig_id, "to": new_id}
+                )
+            shard_id_map[orig_id] = new_id
+            row["claim_id"] = new_id
+            shard_rows.append(row)
+
+        for row in shard_rows:
+            notes = row.get("notes", "")
+            if notes and "corroborated_by=" in notes:
+                def _rewrite_corr(match: re.Match[str]) -> str:
+                    ref_id = match.group(1)
+                    mapped = shard_id_map.get(ref_id, ref_id)
+                    return f"corroborated_by={mapped}"
+
+                row["notes"] = re.sub(
+                    r"corroborated_by=([A-Za-z0-9_.:-]+)",
+                    _rewrite_corr,
+                    notes,
+                )
+            dedup_key = (
+                (row.get("record_type") or "claim").lower(),
+                row.get("source_url", "").strip().lower(),
+                row.get("content_hash", "").strip().lower(),
+                re.sub(r"\s+", " ", row.get("claim", "").strip().lower()),
+            )
+            if dedup and dedup_key in seen_dedup_keys:
+                skipped_duplicates += 1
+                continue
+            seen_dedup_keys.add(dedup_key)
+            seen_ids.add(row["claim_id"])
+            merged_rows.append(row)
+
+        input_summaries.append(
+            {"path": str(shard_path), "rows": len(raw_rows), "columns": len(active)}
+        )
+
+    out_text = _render_csv(FIELDS_V3_3, merged_rows)
+    with _locked_ledger(out):
+        _atomic_write_text(out, out_text)
+    if validate_ledger(out) != 0:
+        return 1
+
+    if receipt_out is not None:
+        receipt = {
+            "schema_version": "1.0.0",
+            "out": str(out),
+            "inputs": input_summaries,
+            "merged_rows": len(merged_rows),
+            "dedup_enabled": dedup,
+            "skipped_duplicates": skipped_duplicates,
+            "id_remaps": id_remaps,
+            "out_sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
+        }
+        _atomic_write_text(
+            receipt_out, json.dumps(receipt, indent=2, ensure_ascii=False) + "\n"
+        )
+    print(f"merged {len(inputs)} shard(s) ({len(merged_rows)} rows) -> {out}")
+    return 0
+
+
+def _extract_shard_rows(raw_text: str) -> list[dict[str, Any]]:
+    """Extract row dicts from fenced ```d-research-shard blocks, JSON, or JSONL."""
+    fenced = re.findall(
+        r"```(?:d-research-shard|json)\s*\n([\s\S]*?)```",
+        raw_text,
+        flags=re.IGNORECASE,
+    )
+    candidates = fenced if fenced else [raw_text.strip()]
+    rows: list[dict[str, Any]] = []
+    for block in candidates:
+        text = block.strip()
+        if not text:
+            continue
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("rows"), list):
+                    rows.extend(r for r in parsed["rows"] if isinstance(r, dict))
+                elif "claim" in parsed:
+                    rows.append(parsed)
+                continue
+            if isinstance(parsed, list):
+                rows.extend(r for r in parsed if isinstance(r, dict))
+                continue
+        except json.JSONDecodeError:
+            pass
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            item = json.loads(line)
+            if isinstance(item, dict):
+                rows.append(item)
+    return rows
+
+
+def import_shard_payload(
+    input_path: Path,
+    out: Path,
+    *,
+    id_prefix: str = "SHARD",
+) -> int:
+    """Parse a cloud sub-agent shard payload into a validated 37-column CSV shard."""
+    if not input_path.is_file():
+        print(f"error: payload file not found: {input_path}", file=sys.stderr)
+        return 1
+    raw_text = input_path.read_text(encoding="utf-8")
+    try:
+        raw_rows = _extract_shard_rows(raw_text)
+    except json.JSONDecodeError as exc:
+        print(f"error: invalid shard payload JSON: {exc}", file=sys.stderr)
+        return 1
+    if not raw_rows:
+        print("error: no shard rows found in payload", file=sys.stderr)
+        return 1
+
+    seen_ids: set[str] = set()
+    normalized_rows: list[dict[str, str]] = []
+    for raw in raw_rows:
+        row = {
+            k: ("" if raw.get(k) is None else str(raw.get(k)).strip())
+            for k in FIELDS_V3_3
+        }
+        row = _apply_row_convenience_defaults(row)
+        row = _apply_r0_policy_defaults(row)
+        cid = row.get("claim_id", "")
+        if not cid or cid in seen_ids:
+            cid = _next_claim_id(seen_ids, id_prefix)
+            row["claim_id"] = cid
+        seen_ids.add(cid)
+        normalized_rows.append(row)
+
+    _atomic_write_text(out, _render_csv(FIELDS_V3_3, normalized_rows))
+    if validate_ledger(out) != 0:
+        return 1
+    print(f"imported {len(normalized_rows)} shard row(s) -> {out}")
+    return 0
+
+
+def _parse_notes_kv(notes: str) -> dict[str, str]:
+    pairs: dict[str, str] = {}
+    for segment in notes.split(";"):
+        part = segment.strip()
+        if "=" not in part:
+            continue
+        key, val = part.split("=", 1)
+        k = key.strip().lower()
+        v = val.strip()
+        if k and v:
+            pairs[k] = v
+    return pairs
+
+
+def causal_export(file: Path, out: Path | None) -> int:
+    """Export validated claim rows with optional structured causal tags for Aleph."""
+    if not file.is_file():
+        print(f"error: ledger not found: {file}", file=sys.stderr)
+        return 1
+    if validate_ledger(file) != 0:
+        return 1
+    with file.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        rows = list(reader)
+
+    exported: list[dict[str, Any]] = []
+    for row in rows:
+        rec_type = (row.get("record_type") or "").strip().lower()
+        if rec_type not in {"", "claim"}:
+            continue
+        notes_kv = _parse_notes_kv((row.get("notes") or "").strip())
+        item: dict[str, Any] = {
+            "claim_id": (row.get("claim_id") or "").strip(),
+            "claim": (row.get("claim") or "").strip(),
+            "sub_question": (row.get("sub_question") or "").strip(),
+            "source_title": (row.get("source_title") or "").strip(),
+            "source_url": (row.get("source_url") or "").strip(),
+            "source_type": (row.get("source_type") or "").strip(),
+            "date_published": (row.get("date_published") or "").strip(),
+            "date_accessed": (row.get("date_accessed") or "").strip(),
+            "evidence": (row.get("evidence") or "").strip(),
+            "confidence": (row.get("confidence") or "").strip(),
+            "notes": (row.get("notes") or "").strip(),
+        }
+        if notes_kv.get("causal_src") and notes_kv.get("causal_tgt"):
+            item["source_factor"] = notes_kv["causal_src"]
+            item["target_factor"] = notes_kv["causal_tgt"]
+        if "causal_sign" in notes_kv:
+            raw_sign = notes_kv["causal_sign"].lower()
+            item["sign"] = -1 if raw_sign in {"-1", "-", "neg", "negative"} else 1
+        if "causal_lag" in notes_kv:
+            item["lag"] = notes_kv["causal_lag"]
+        if "unit" in notes_kv:
+            item["unit"] = notes_kv["unit"]
+        exported.append(item)
+
+    payload = json.dumps(
+        {"schema_version": "1.0.0", "source_ledger": str(file), "claims": exported},
+        indent=2,
+        ensure_ascii=False,
+    ) + "\n"
+    if out is None:
+        sys.stdout.write(payload)
+    else:
+        _atomic_write_text(out, payload)
+        print(f"wrote causal export ({len(exported)} claim(s)) -> {out}")
+    return 0
+
+
+def _self_test_multiagent_extensions() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        shard_doc = root / "doc.ledger.csv"
+        shard_soc = root / "soc.ledger.csv"
+        rc1, cid1 = append_ledger_row(
+            shard_doc,
+            {
+                "claim_id": "C01",
+                "claim": "Policy rate increased by 50 bps",
+                "source_title": "Central Bank Release",
+                "source_url": "https://example.org/cb",
+                "source_type": "official",
+                "date_accessed": "2026-12-01",
+                "access_method": "fetch",
+                "evidence": "Rate rose 50 bps.",
+                "contradiction": "none",
+                "confidence": "high",
+                "notes": "causal_src=policy rate; causal_tgt=inflation; causal_sign=-1; causal_lag=2 months; unit=%",
+            },
+            fill_defaults=True,
+        )
+        if rc1 != 0 or cid1 != "C01":
+            print("append_ledger_row failed on doc shard", file=sys.stderr)
+            return 1
+
+        payload_txt = root / "gemini-task-reply.md"
+        payload_txt.write_text(
+            "```d-research-shard\n"
+            + json.dumps(
+                {
+                    "schema": "d-research-shard/v1",
+                    "rows": [
+                        {
+                            "claim_id": "C01",
+                            "claim": "Practitioners report tighter credit conditions",
+                            "source_title": "Forum thread",
+                            "source_url": "https://example.net/forum/1",
+                            "source_type": "secondary",
+                            "date_accessed": "2026-12-01",
+                            "access_method": "web_search",
+                            "evidence": "Credit spreads widened.",
+                            "contradiction": "none",
+                            "confidence": "medium",
+                        }
+                    ],
+                }
+            )
+            + "\n```\n",
+            encoding="utf-8",
+        )
+        if import_shard_payload(payload_txt, shard_soc, id_prefix="SOC") != 0:
+            print("import_shard_payload failed", file=sys.stderr)
+            return 1
+
+        merged = root / "evidence-ledger.csv"
+        receipt = root / "merge-receipt.json"
+        if merge_ledgers([shard_doc, shard_soc], merged, dedup=True, receipt_out=receipt) != 0:
+            print("merge_ledgers failed", file=sys.stderr)
+            return 1
+        rec_data = json.loads(receipt.read_text(encoding="utf-8"))
+        if rec_data.get("merged_rows") != 2 or len(rec_data.get("id_remaps", [])) != 1:
+            print(f"unexpected merge receipt: {rec_data}", file=sys.stderr)
+            return 1
+
+        causal_json = root / "causal-claims.json"
+        if causal_export(merged, causal_json) != 0:
+            print("causal_export failed", file=sys.stderr)
+            return 1
+        cex = json.loads(causal_json.read_text(encoding="utf-8"))
+        if cex["claims"][0].get("source_factor") != "policy rate" or cex["claims"][0].get("sign") != -1:
+            print(f"unexpected causal_export payload: {cex}", file=sys.stderr)
+            return 1
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evidence ledger helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2049,6 +2611,23 @@ def main() -> int:
     p_init.add_argument("--out", default="evidence.csv")
     p_val = sub.add_parser("validate")
     p_val.add_argument("--file", default="evidence.csv")
+    p_app = sub.add_parser("append", help="Lock, validate, and atomically append one row.")
+    p_app.add_argument("--file", default="evidence.csv")
+    p_app.add_argument("--row-json", required=True, help="JSON object, @file, or - for stdin.")
+    p_app.add_argument("--id-prefix", default="C")
+    p_app.add_argument("--fill-defaults", action="store_true")
+    p_merge = sub.add_parser("merge", help="Validate and merge parallel shard ledgers.")
+    p_merge.add_argument("--inputs", nargs="+", required=True)
+    p_merge.add_argument("--out", default="evidence-ledger.csv")
+    p_merge.add_argument("--no-dedup", action="store_true")
+    p_merge.add_argument("--receipt-out", default=None)
+    p_imp = sub.add_parser("import-payload", help="Import cloud sub-agent shard JSON/Markdown into CSV.")
+    p_imp.add_argument("--input", required=True)
+    p_imp.add_argument("--out", required=True)
+    p_imp.add_argument("--id-prefix", default="SHARD")
+    p_cexp = sub.add_parser("causal-export", help="Export validated claims with structured causal metadata.")
+    p_cexp.add_argument("--file", default="evidence.csv")
+    p_cexp.add_argument("--out", default=None)
     p_sign = sub.add_parser("sign", help="Emit an HMAC sidecar for the ledger.")
     p_sign.add_argument("--file", default="evidence.csv")
     p_sign.add_argument(
@@ -2107,6 +2686,32 @@ def main() -> int:
         return 0
     if args.cmd == "validate":
         return validate_ledger(Path(args.file))
+    if args.cmd == "append":
+        row_obj = _load_row_payload(args.row_json)
+        rc, _ = append_ledger_row(
+            Path(args.file),
+            row_obj,
+            id_prefix=args.id_prefix,
+            fill_defaults=args.fill_defaults,
+        )
+        return rc
+    if args.cmd == "merge":
+        receipt = Path(args.receipt_out) if args.receipt_out else None
+        return merge_ledgers(
+            [Path(p) for p in args.inputs],
+            Path(args.out),
+            dedup=not args.no_dedup,
+            receipt_out=receipt,
+        )
+    if args.cmd == "import-payload":
+        return import_shard_payload(
+            Path(args.input),
+            Path(args.out),
+            id_prefix=args.id_prefix,
+        )
+    if args.cmd == "causal-export":
+        out = Path(args.out) if args.out else None
+        return causal_export(Path(args.file), out)
     if args.cmd == "sign":
         out = Path(args.out) if args.out else None
         return sign_ledger(Path(args.file), args.key_env, out)
@@ -2120,7 +2725,10 @@ def main() -> int:
         out = Path(args.out) if args.out else None
         return emit_interop_contract(out)
     if args.cmd == "self-test":
-        return self_test()
+        rc = self_test()
+        if rc != 0:
+            return rc
+        return _self_test_multiagent_extensions()
     return 1
 
 

@@ -50,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -531,6 +532,7 @@ def _execution_for_task(
             "context_length": context_length,
             "context_budget": _context_budget(context_length, ratio),
             "checkpoint_policy": profile.get("checkpoint_policy"),
+            "ledger_shard": f"research-output/shards/{_slugify(str(task.get('id', 'task')))}.ledger.csv",
         }
     context_length = _positive_int_or_none(profile.get("main_context_length"))
     return {
@@ -1375,6 +1377,14 @@ def validate_schema(plan: dict[str, Any]) -> list[str]:
                 errors.append(
                     f"tasks[{tid}].execution.checkpoint_policy must be a non-empty string"
                 )
+            ledger_shard = execution.get("ledger_shard")
+            if ledger_shard is not None:
+                canonical_shard, shard_detail = _portable_relative_path(ledger_shard)
+                if canonical_shard is None:
+                    errors.append(
+                        f"tasks[{tid}].execution.ledger_shard unsafe portable path "
+                        f"{ledger_shard!r}: {shard_detail}"
+                    )
         owner = task["owner"]
         if not isinstance(owner, str) or not (
             owner == "main" or owner.startswith("sub-")
@@ -3774,6 +3784,7 @@ def cmd_set_execution(args: argparse.Namespace) -> int:
             "context_length": context_length,
             "context_budget": context_budget,
             "checkpoint_policy": profile.get("checkpoint_policy"),
+            "ledger_shard": f"research-output/shards/{_slugify(str(args.id))}.ledger.csv",
         }
     else:
         slot_id = args.slot or current.get("subagent_slot")
@@ -3815,6 +3826,7 @@ def cmd_set_execution(args: argparse.Namespace) -> int:
             "context_length": context_length,
             "context_budget": context_budget,
             "checkpoint_policy": profile.get("checkpoint_policy"),
+            "ledger_shard": f"research-output/shards/{_slugify(str(args.id))}.ledger.csv",
         }
     task["execution"] = execution
     errors = validate_schema(plan)
@@ -3912,6 +3924,125 @@ def cmd_gate(args: argparse.Namespace) -> int:
         return 0
     print(f"GATE FAIL: {args.gate}", file=sys.stderr)
     return 1
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    """Run check -> configure-execution -> render -> plan_ready (-> optional approve -> execute_ready)."""
+    plan_path = Path(args.file).resolve()
+    rc = cmd_check(argparse.Namespace(file=str(plan_path)))
+    if rc != 0:
+        return rc
+    rc = cmd_configure_execution(
+        argparse.Namespace(file=str(plan_path), config=args.config)
+    )
+    if rc != 0:
+        return rc
+    rc = cmd_render(argparse.Namespace(file=str(plan_path), out=None))
+    if rc != 0:
+        return rc
+    rc = cmd_gate(argparse.Namespace(file=str(plan_path), gate="plan_ready"))
+    if rc != 0:
+        return rc
+    if args.approve_by or args.allow_unattended:
+        rc = cmd_approve(
+            argparse.Namespace(
+                file=str(plan_path),
+                by=args.approve_by,
+                notes=args.notes,
+                allow_unattended=bool(args.allow_unattended),
+            )
+        )
+        if rc != 0:
+            return rc
+        return cmd_gate(argparse.Namespace(file=str(plan_path), gate="execute_ready"))
+    return 0
+
+
+def cmd_verify_research(args: argparse.Namespace) -> int:
+    """Optionally merge shards, validate/reconcile/sign ledger, and run synthesize_ready gate."""
+    from evidence_ledger import merge_ledgers, sign_ledger, validate_ledger
+
+    plan_path = Path(args.file).resolve()
+    base = _plan_dir(plan_path)
+    ledger_path = base / "evidence-ledger.csv"
+
+    if args.merge_shards:
+        shards_dir = base / "research-output" / "shards"
+        shards = sorted(p for p in shards_dir.glob("*.csv") if p.is_file()) if shards_dir.is_dir() else []
+        if shards:
+            receipt_path = base / "research-output" / "merge-receipt.json"
+            if merge_ledgers(shards, ledger_path, dedup=True, receipt_out=receipt_path) != 0:
+                return 1
+        elif not ledger_path.is_file():
+            print(f"FAIL: no shard CSVs found in {shards_dir} and {ledger_path} missing", file=sys.stderr)
+            return 1
+
+    if not ledger_path.is_file():
+        print(f"FAIL: missing ledger at {ledger_path}", file=sys.stderr)
+        return 1
+    if validate_ledger(ledger_path) != 0:
+        return 1
+
+    if args.reconcile_out:
+        from reconciliation import CrossBranchReconciler
+
+        rec_target, rec_detail = _resolve_workspace_path(base, str(args.reconcile_out))
+        if rec_target is None:
+            print(f"FAIL: {rec_detail}", file=sys.stderr)
+            return 1
+        rec_target.parent.mkdir(parents=True, exist_ok=True)
+        report = CrossBranchReconciler().reconcile_from_ledger(ledger_path)
+        rec_target.write_text(
+            json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"wrote reconciliation report -> {rec_target}")
+
+    key_env = args.key_env or "D_RESEARCH_LEDGER_KEY"
+    if args.sign or (os.environ.get(key_env) and not ledger_path.with_suffix(".csv.hmac").is_file()):
+        if sign_ledger(ledger_path, key_env, None) != 0:
+            return 1
+
+    return cmd_gate(argparse.Namespace(file=str(plan_path), gate="synthesize_ready"))
+
+
+def cmd_verify_release(args: argparse.Namespace) -> int:
+    """Optionally render report, run strict report lint, and run release_ready gate."""
+    plan_path = Path(args.file).resolve()
+    base = _plan_dir(plan_path)
+    report_script = Path(__file__).resolve().parent / "report_render.py"
+
+    if args.render:
+        render_proc = subprocess.run(
+            [sys.executable, str(report_script), "render", "--workspace", str(base)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if render_proc.stdout:
+            sys.stdout.write(render_proc.stdout)
+        if render_proc.stderr:
+            sys.stderr.write(render_proc.stderr)
+        if render_proc.returncode != 0:
+            return render_proc.returncode
+
+    lint_cmd = [sys.executable, str(report_script), "lint", "--workspace", str(base), "--strict"]
+    if args.report:
+        lint_cmd.extend(["--report", str(args.report)])
+    lint_proc = subprocess.run(
+        lint_cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if lint_proc.stdout:
+        sys.stdout.write(lint_proc.stdout)
+    if lint_proc.stderr:
+        sys.stderr.write(lint_proc.stderr)
+    if lint_proc.returncode != 0:
+        return lint_proc.returncode
+
+    return cmd_gate(argparse.Namespace(file=str(plan_path), gate="release_ready"))
 
 
 # ---------------------------------------------------------------------------
@@ -5381,11 +5512,59 @@ def _self_test() -> int:
                 ) != 0:
                     failures.append("add-task with --branch and --sub-question-id failed")
 
+        # 57. Macro prepare command + subagent ledger_shard annotation.
+        with tempfile.TemporaryDirectory() as td_macro:
+            m_dir = Path(td_macro) / "macro-prep"
+            _scaffold_workspace(m_dir)
+            cfg_file = m_dir / "research.config.json"
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "researchPlan": {
+                            "subagents": {
+                                "slots": [
+                                    {
+                                        "id": "deep-reader",
+                                        "agent": "explore",
+                                        "contextLength": 32000,
+                                        "maxParallel": 2,
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            m_plan = _make_minimal_plan()
+            m_plan["tasks"][0]["owner"] = "sub-1"
+            m_plan_path = m_dir / "research-plan.json"
+            save(m_plan, m_plan_path)
+            rc_prep = call_silent(
+                main,
+                [
+                    "prepare",
+                    "--file",
+                    str(m_plan_path),
+                    "--config",
+                    str(cfg_file),
+                    "--allow-unattended",
+                ],
+            )
+            if rc_prep != 0:
+                failures.append("prepare --allow-unattended macro failed")
+            else:
+                prep_loaded = load(m_plan_path)
+                shard_path = prep_loaded["tasks"][0].get("execution", {}).get("ledger_shard")
+                if shard_path != "research-output/shards/a.ledger.csv":
+                    failures.append(f"expected subagent ledger_shard annotation, got {shard_path!r}")
+
     if failures:
         for f in failures:
             print(f"FAIL: {f}", file=sys.stderr)
         return 1
-    print("OK: research_plan self-test passed (56 sub-tests).")
+    print("OK: research_plan self-test passed (57 sub-tests).")
     return 0
 
 
@@ -5579,6 +5758,37 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--file", default="research-plan.json")
     sp.add_argument("--gate", required=True)
     sp.set_defaults(func=cmd_gate)
+
+    sp = sub.add_parser(
+        "prepare",
+        help="macro: check -> configure-execution -> render -> plan_ready (and optional approve -> execute_ready)",
+    )
+    sp.add_argument("--file", default="research-plan.json")
+    sp.add_argument("--config", default=None)
+    sp.add_argument("--approve-by", default=None)
+    sp.add_argument("--notes", default=None)
+    sp.add_argument("--allow-unattended", action="store_true")
+    sp.set_defaults(func=cmd_prepare)
+
+    sp = sub.add_parser(
+        "verify-research",
+        help="macro: optional shard merge -> validate -> reconcile -> sign -> synthesize_ready",
+    )
+    sp.add_argument("--file", default="research-plan.json")
+    sp.add_argument("--merge-shards", action="store_true")
+    sp.add_argument("--reconcile-out", default=None)
+    sp.add_argument("--sign", action="store_true")
+    sp.add_argument("--key-env", default="D_RESEARCH_LEDGER_KEY")
+    sp.set_defaults(func=cmd_verify_research)
+
+    sp = sub.add_parser(
+        "verify-release",
+        help="macro: optional report render -> strict report lint -> release_ready",
+    )
+    sp.add_argument("--file", default="research-plan.json")
+    sp.add_argument("--report", default=None)
+    sp.add_argument("--render", action="store_true")
+    sp.set_defaults(func=cmd_verify_release)
 
     sp = sub.add_parser("self-test", help="run offline self-test")
     sp.set_defaults(func=cmd_self_test)

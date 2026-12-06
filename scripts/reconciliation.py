@@ -112,6 +112,35 @@ class CrossBranchReconciler:
         "moved to",
     ]
 
+    RELOCATION_KEYWORDS = [
+        "settings",
+        "export",
+        "relocated to",
+        "moved to",
+        "chuyển vào",
+        "di chuyển sang",
+        "không bị loại bỏ",
+        "không phải bị xóa",
+    ]
+
+    AUDIT_REFUTATION_KEYWORDS = [
+        "kiểm toán",
+        "hoàn toàn không có bằng chứng",
+        "independent audit",
+        "audit confirmed",
+        "no evidence of",
+        "mock data",
+        "test data",
+    ]
+
+    RETRACTION_KEYWORDS = [
+        "retract",
+        "retracted",
+        "retraction",
+        "rút bài",
+        "thu hồi bài",
+    ]
+
     TEMPORAL_SUPERSESSION_KEYWORDS = [
         "deprecated",
         "superseded",
@@ -231,9 +260,9 @@ class CrossBranchReconciler:
         norm_init = unicodedata.normalize("NFC", initial_text).lower()
         norm_comp = unicodedata.normalize("NFC", competing_text).lower()
 
-        # Check 1: Refuted by authoritative correction (Acceptance E04)
+        # Check 1: Refuted by authoritative relocation/correction
         if is_authoritative_correction or self.is_correction_statement(competing_text):
-            if "settings" in competing_text.lower() or "export" in competing_text.lower() or "chuyển" in competing_text.lower():
+            if any(kw in norm_comp for kw in self.RELOCATION_KEYWORDS):
                 return DiscrepancyPair(
                     pair_id=pair_id,
                     initial_claim_id=initial_claim_id,
@@ -249,8 +278,8 @@ class CrossBranchReconciler:
                     target_follow_up_action=None
                 )
 
-        # Check: Refuted by authoritative audit or negation evidence (Acceptance D08, E04)
-        if "kiểm toán" in competing_text.lower() or "hoàn toàn không có bằng chứng" in competing_text.lower():
+        # Check: Refuted by authoritative audit or negation evidence
+        if any(kw in norm_comp for kw in self.AUDIT_REFUTATION_KEYWORDS):
             return DiscrepancyPair(
                 pair_id=pair_id,
                 initial_claim_id=initial_claim_id,
@@ -266,7 +295,7 @@ class CrossBranchReconciler:
                 target_follow_up_action=None
             )
 
-        # Check 2: Scope refinement (Desktop vs Mobile, OS or config differences) (Acceptance E03)
+        # Check 2: Scope refinement (Desktop vs Mobile, OS or config differences)
         has_mobile_init = "mobile" in scope_init
         has_desktop_comp = "desktop" in scope_comp
         has_mobile_comp = "mobile" in scope_comp
@@ -295,26 +324,39 @@ class CrossBranchReconciler:
                 target_follow_up_action=None
             )
 
-        # Check 3: Material data vs interpretive speculation (Acceptance E05)
-        if "c14" in initial_text.lower() or "radiocarbon" in initial_text.lower() or "stratigraphy" in initial_text.lower() or "khảo cổ" in initial_text.lower():
-            if "giả thuyết" in competing_text.lower() or "sensational" in competing_text.lower() or "bí ẩn" in competing_text.lower():
-                return DiscrepancyPair(
-                    pair_id=pair_id,
-                    initial_claim_id=initial_claim_id,
-                    initial_text=initial_text,
-                    initial_source=initial_source,
-                    competing_claim_id=competing_claim_id,
-                    competing_text=competing_text,
-                    competing_source=competing_source,
-                    discrepancy_kind="interpretive_divergence",
-                    resolution_status="resolved",
-                    reconciliation_summary="Primary empirical stratigraphy/radiocarbon dating retained as grounded evidence; speculative media interpretations noted as unverified hypothesis.",
-                    resolved_consensus=initial_text,
-                    target_follow_up_action=None
-                )
+        # Check 3: Empirical measurement vs unverified speculation
+        init_empirical = any(m in norm_init for m in self.EMPIRICAL_MARKERS)
+        comp_empirical = any(m in norm_comp for m in self.EMPIRICAL_MARKERS)
+        init_spec = any(m in norm_init for m in self.SPECULATION_MARKERS)
+        comp_spec = any(m in norm_comp for m in self.SPECULATION_MARKERS)
+        if (init_empirical and comp_spec) or (comp_empirical and init_spec):
+            grounded = initial_text if init_empirical else competing_text
+            grounded_low = grounded.lower()
+            is_arch = any(
+                k in grounded_low for k in ("c14", "radiocarbon", "stratigraph", "địa tầng")
+            )
+            summary = (
+                "Empirical/quantitative evidence (stratigraphy/radiocarbon dating) retained over speculative or unverified framing."
+                if is_arch
+                else "Empirical/quantitative evidence retained over speculative or unverified framing."
+            )
+            return DiscrepancyPair(
+                pair_id=pair_id,
+                initial_claim_id=initial_claim_id,
+                initial_text=initial_text,
+                initial_source=initial_source,
+                competing_claim_id=competing_claim_id,
+                competing_text=competing_text,
+                competing_source=competing_source,
+                discrepancy_kind="interpretive_divergence",
+                resolution_status="resolved",
+                reconciliation_summary=summary,
+                resolved_consensus=grounded,
+                target_follow_up_action=None
+            )
 
-        # Check 4: Retraction / journal notice (Acceptance E06)
-        if "retract" in competing_text.lower() or "rút bài" in competing_text.lower() or "đính chính" in competing_text.lower():
+        # Check 4: Retraction / journal notice
+        if any(kw in norm_comp for kw in self.RETRACTION_KEYWORDS) or "đính chính" in norm_comp:
             return DiscrepancyPair(
                 pair_id=pair_id,
                 initial_claim_id=initial_claim_id,
@@ -497,6 +539,25 @@ class CrossBranchReconciler:
         pair_candidates: List[tuple[Dict[str, str], Dict[str, str]]] = []
         seen_pairs: set[tuple[str, str]] = set()
 
+        def _metric_context_map(text: str) -> dict[str, set[str]]:
+            norm_t = unicodedata.normalize("NFC", text).lower()
+            words = list(re.finditer(r"[^\W_]+%?", norm_t, flags=re.UNICODE))
+            num_map: dict[str, set[str]] = {}
+            stop = {"the", "and", "for", "with", "has", "have", "had", "was", "were", "is", "are", "của", "và", "có", "là", "tại", "năm", "on", "in", "by", "to", "of"}
+            for idx, m in enumerate(words):
+                tok = m.group(0)
+                if not re.fullmatch(r"\d+(?:[.,:/-]\d+)*%?", tok):
+                    continue
+                ctx: set[str] = set()
+                for nb in range(max(0, idx - 2), min(len(words), idx + 3)):
+                    if nb == idx:
+                        continue
+                    w = words[nb].group(0)
+                    if len(w) >= 2 and not w.isdigit() and w not in stop:
+                        ctx.add(w)
+                num_map.setdefault(tok, set()).update(ctx)
+            return num_map
+
         def _has_same_branch_conflict_signal(a: Dict[str, str], b: Dict[str, str]) -> bool:
             text_a = f"{a.get('claim', '')} {a.get('evidence', '')}".strip()
             text_b = f"{b.get('claim', '')} {b.get('evidence', '')}".strip()
@@ -505,14 +566,28 @@ class CrossBranchReconciler:
             overlap = toks_a & toks_b
             if not overlap or (len(toks_a) >= 4 and len(toks_b) >= 4 and len(overlap) < 2):
                 return False
-            nums_a = set(re.findall(r"\d+(?:[.,:/-]\d+)*%?", text_a.lower()))
-            nums_b = set(re.findall(r"\d+(?:[.,:/-]\d+)*%?", text_b.lower()))
-            if nums_a and nums_b and nums_a != nums_b:
-                return True
             neg_re = re.compile(r"\b(?:not|never|no|didn't|don't|doesn't|can't|cannot|isn't|aren't|wasn't|weren't|won't|không|chưa|chẳng|sai)\b", re.IGNORECASE)
             if bool(neg_re.search(text_a)) != bool(neg_re.search(text_b)):
                 return True
-            return self.is_correction_statement(text_a) or self.is_correction_statement(text_b)
+            if self.is_correction_statement(text_a) or self.is_correction_statement(text_b):
+                return True
+            map_a = _metric_context_map(text_a)
+            map_b = _metric_context_map(text_b)
+            nums_a = set(map_a)
+            nums_b = set(map_b)
+            if nums_a and nums_b and nums_a != nums_b:
+                # Avoid false conflict when comparing two disjoint metrics (e.g. "6 stars" vs "8 open PRs")
+                # or distinct reference years without shared metric context.
+                for na, ctx_a in map_a.items():
+                    for nb, ctx_b in map_b.items():
+                        if na == nb:
+                            continue
+                        is_years = bool(re.fullmatch(r"(?:19|20)\d{2}", na) and re.fullmatch(r"(?:19|20)\d{2}", nb))
+                        if is_years and not (ctx_a & ctx_b):
+                            continue
+                        if (ctx_a & ctx_b) or (not ctx_a and not ctx_b):
+                            return True
+            return False
 
         def _should_compare(a: Dict[str, str], b: Dict[str, str], *, same_sub_question: bool = False) -> bool:
             ta = (a.get("source_type") or "unknown").lower()

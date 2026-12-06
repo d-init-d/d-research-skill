@@ -71,11 +71,12 @@ export function parsePositiveInteger(value, label) {
 
 export function redactSecrets(value) {
   let text = String(value ?? '');
-  for (const name of ['BRAVE_API_KEY', 'GOOGLE_CSE_KEY', 'GOOGLE_CSE_ID']) {
+  for (const name of ['BRAVE_API_KEY', 'GOOGLE_CSE_KEY', 'GOOGLE_CSE_ID', 'TAVILY_API_KEY', 'SERPER_API_KEY', 'GITHUB_TOKEN']) {
     const secret = process.env[name];
     if (secret) text = text.split(secret).join('[REDACTED]');
   }
   text = text.replace(/([?&](?:key|cx|token|api_key)=)[^&\s]+/gi, '$1[REDACTED]');
+  text = text.replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]');
   return text;
 }
 
@@ -745,14 +746,17 @@ function reconstructInvertedAbstract(invertedIndex, maxChars = 240) {
   return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 }
 
-async function fetchJsonProvider(provider, url, overrides) {
+async function fetchJsonProvider(provider, url, overrides, extraOptions = {}) {
   const limits = activeLimits(overrides);
   let response;
   try {
+    const { headers: extraHeaders, ...restOptions } = extraOptions;
     response = await fetchWithManualRedirects(url, {
+      ...restOptions,
       headers: {
         'User-Agent': USER_AGENT,
         'Accept': 'application/json',
+        ...(extraHeaders || {}),
       },
     }, limits.timeoutMs);
   } catch (err) {
@@ -925,6 +929,245 @@ export async function searchHackerNews(query, limit, overrides = requestOverride
     .slice(0, limit);
 }
 
+export async function searchGitHub(query, limit, overrides = requestOverrides) {
+  const perPage = Math.min(Math.max(1, limit), 20);
+  const headers = {};
+  if (process.env.GITHUB_TOKEN) {
+    headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  const repoUrl = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&per_page=${perPage}`;
+  const repoData = await fetchJsonProvider('github', repoUrl, overrides, { headers });
+  if (!repoData || !Array.isArray(repoData.items)) {
+    throw new SearchProviderError('Unexpected response format: missing GitHub items array', 'provider_error', {
+      provider: 'github',
+    });
+  }
+  const nowIso = new Date().toISOString();
+  const mapped = [];
+  for (const repo of repoData.items) {
+    if (!repo || typeof repo !== 'object' || !isValidResultUrl(repo.html_url)) continue;
+    const desc = repo.description ? stripHtmlTags(repo.description) : 'GitHub repository';
+    mapped.push({
+      title: String(repo.full_name || repo.name || '').trim(),
+      url: String(repo.html_url).trim(),
+      snippet: `${desc} (stars: ${repo.stargazers_count ?? 0})`.trim(),
+      provider: 'github',
+      source_engine: 'github',
+      retrieved_at: nowIso,
+    });
+  }
+  if (mapped.length < limit) {
+    try {
+      const issueUrl = `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=${Math.max(1, limit - mapped.length)}`;
+      const issueData = await fetchJsonProvider('github', issueUrl, overrides, { headers });
+      if (issueData && Array.isArray(issueData.items)) {
+        for (const item of issueData.items) {
+          if (!item || typeof item !== 'object' || !isValidResultUrl(item.html_url)) continue;
+          mapped.push({
+            title: String(item.title || '').trim(),
+            url: String(item.html_url).trim(),
+            snippet: item.body ? stripHtmlTags(item.body).slice(0, 220) : `GitHub ${item.state || 'issue'}`,
+            provider: 'github',
+            source_engine: 'github',
+            retrieved_at: nowIso,
+          });
+        }
+      }
+    } catch (err) {
+      if (err instanceof ResourceLimitError) throw err;
+    }
+  }
+  return mapped.filter(item => item.title && isValidResultUrl(item.url)).slice(0, limit);
+}
+
+export async function searchArxiv(query, limit, overrides = requestOverrides) {
+  const maxResults = Math.min(Math.max(1, limit), 25);
+  const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(query)}&start=0&max_results=${maxResults}`;
+  const limits = activeLimits(overrides);
+  let response;
+  try {
+    response = await fetchWithManualRedirects(url, {
+      headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/atom+xml, application/xml, text/xml' },
+    }, limits.timeoutMs);
+  } catch (err) {
+    if (err instanceof ResourceLimitError) throw err;
+    throw new SearchProviderError(`arxiv network error: ${err.message}`, 'provider_error', { provider: 'arxiv' });
+  }
+  if (response.status === 429 || response.status === 403) {
+    throw new SearchProviderError(`HTTP ${response.status}: arXiv rate/access block`, 'blocked', {
+      provider: 'arxiv',
+      httpStatus: response.status,
+    });
+  }
+  if (!response.ok) {
+    throw new SearchProviderError(`HTTP ${response.status}: ${response.statusText || 'request failed'}`, 'provider_error', {
+      provider: 'arxiv',
+      httpStatus: response.status,
+    });
+  }
+  const xml = await readResponseTextBounded(response, limits.maxBytes);
+  if (!xml.includes('<feed') && !xml.includes('<entry>')) {
+    throw new SearchProviderError('Unexpected response format: missing arXiv Atom feed', 'provider_error', { provider: 'arxiv' });
+  }
+  const entries = xml.match(/<entry>[\s\S]*?<\/entry>/gi) || [];
+  const nowIso = new Date().toISOString();
+  const mapped = [];
+  for (const entry of entries) {
+    const idMatch = entry.match(/<id>([\s\S]*?)<\/id>/i);
+    const titleMatch = entry.match(/<title>([\s\S]*?)<\/title>/i);
+    const summaryMatch = entry.match(/<summary>([\s\S]*?)<\/summary>/i);
+    const itemUrl = idMatch ? stripHtmlTags(idMatch[1]) : '';
+    const title = titleMatch ? stripHtmlTags(titleMatch[1]) : '';
+    const snippet = summaryMatch ? stripHtmlTags(summaryMatch[1]).slice(0, 240) : '';
+    if (title && isValidResultUrl(itemUrl)) {
+      mapped.push({
+        title,
+        url: itemUrl,
+        snippet,
+        provider: 'arxiv',
+        source_engine: 'arxiv',
+        retrieved_at: nowIso,
+      });
+    }
+  }
+  return mapped.slice(0, limit);
+}
+
+export async function searchSemanticScholar(query, limit, overrides = requestOverrides) {
+  const maxItems = Math.min(Math.max(1, limit), 20);
+  const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}&limit=${maxItems}&fields=title,url,year,citationCount,abstract`;
+  const data = await fetchJsonProvider('semantic-scholar', url, overrides);
+  if (!data || !Array.isArray(data.data)) {
+    throw new SearchProviderError('Unexpected response format: missing Semantic Scholar data array', 'provider_error', {
+      provider: 'semantic-scholar',
+    });
+  }
+  const nowIso = new Date().toISOString();
+  return data.data
+    .map(paper => {
+      const fallbackUrl = paper.paperId ? `https://www.semanticscholar.org/paper/${encodeURIComponent(String(paper.paperId))}` : '';
+      const targetUrl = isValidResultUrl(paper.url) ? paper.url : fallbackUrl;
+      const snippet = paper.abstract
+        ? stripHtmlTags(paper.abstract).slice(0, 240)
+        : `Semantic Scholar (${paper.year ?? 'n.d.'}, citations: ${paper.citationCount ?? 0})`;
+      return {
+        title: String(paper.title || '').trim(),
+        url: targetUrl,
+        snippet,
+        provider: 'semantic-scholar',
+        source_engine: 'semantic-scholar',
+        retrieved_at: nowIso,
+      };
+    })
+    .filter(item => item.title && isValidResultUrl(item.url))
+    .slice(0, limit);
+}
+
+export async function searchEuropePMC(query, limit, overrides = requestOverrides) {
+  const pageSize = Math.min(Math.max(1, limit), 25);
+  const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&pageSize=${pageSize}&resultType=core`;
+  const data = await fetchJsonProvider('europepmc', url, overrides);
+  const items = data?.resultList?.result;
+  if (!Array.isArray(items)) {
+    throw new SearchProviderError('Unexpected response format: missing EuropePMC resultList.result', 'provider_error', {
+      provider: 'europepmc',
+    });
+  }
+  const nowIso = new Date().toISOString();
+  return items
+    .map(item => {
+      const doiUrl = item.doi ? `https://doi.org/${String(item.doi).trim()}` : '';
+      const pmcUrl = item.pmcid ? `https://europepmc.org/article/PMC/${encodeURIComponent(String(item.pmcid))}` : '';
+      const pmidUrl = item.pmid ? `https://europepmc.org/article/MED/${encodeURIComponent(String(item.pmid))}` : '';
+      const targetUrl = doiUrl || pmcUrl || pmidUrl;
+      const snippet = item.abstractText
+        ? stripHtmlTags(item.abstractText).slice(0, 240)
+        : `${item.journalTitle || 'Europe PMC'} (${item.pubYear || 'n.d.'})`;
+      return {
+        title: String(item.title || '').trim(),
+        url: targetUrl,
+        snippet,
+        provider: 'europepmc',
+        source_engine: 'europepmc',
+        retrieved_at: nowIso,
+      };
+    })
+    .filter(item => item.title && isValidResultUrl(item.url))
+    .slice(0, limit);
+}
+
+export async function searchTavily(query, limit, overrides = requestOverrides) {
+  const apiKey = process.env.TAVILY_API_KEY;
+  if (!apiKey) {
+    throw new SearchProviderError('TAVILY_API_KEY environment variable is required for tavily engine', 'provider_error', {
+      provider: 'tavily',
+    });
+  }
+  const url = 'https://api.tavily.com/search';
+  const data = await fetchJsonProvider('tavily', url, overrides, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      api_key: apiKey,
+      query,
+      max_results: Math.min(Math.max(1, limit), 20),
+      search_depth: 'basic',
+    }),
+  });
+  if (!data || !Array.isArray(data.results)) {
+    throw new SearchProviderError('Unexpected response format: missing Tavily results array', 'provider_error', {
+      provider: 'tavily',
+    });
+  }
+  const nowIso = new Date().toISOString();
+  return data.results
+    .filter(r => r && isValidResultUrl(r.url))
+    .slice(0, limit)
+    .map(r => ({
+      title: String(r.title || '').trim(),
+      url: String(r.url).trim(),
+      snippet: String(r.content || r.snippet || '').trim(),
+      provider: 'tavily',
+      source_engine: 'tavily',
+      retrieved_at: nowIso,
+    }));
+}
+
+export async function searchSerper(query, limit, overrides = requestOverrides) {
+  const apiKey = process.env.SERPER_API_KEY;
+  if (!apiKey) {
+    throw new SearchProviderError('SERPER_API_KEY environment variable is required for serper engine', 'provider_error', {
+      provider: 'serper',
+    });
+  }
+  const url = 'https://google.serper.dev/search';
+  const data = await fetchJsonProvider('serper', url, overrides, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-API-KEY': apiKey,
+    },
+    body: JSON.stringify({ q: query, num: Math.min(Math.max(1, limit), 20) }),
+  });
+  if (!data || !Array.isArray(data.organic)) {
+    throw new SearchProviderError('Unexpected response format: missing Serper organic array', 'provider_error', {
+      provider: 'serper',
+    });
+  }
+  const nowIso = new Date().toISOString();
+  return data.organic
+    .filter(r => r && isValidResultUrl(r.link))
+    .slice(0, limit)
+    .map(r => ({
+      title: String(r.title || '').trim(),
+      url: String(r.link).trim(),
+      snippet: String(r.snippet || '').trim(),
+      provider: 'serper',
+      source_engine: 'serper',
+      retrieved_at: nowIso,
+    }));
+}
+
 function canonicalizeResultUrl(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl));
@@ -946,7 +1189,7 @@ export class SearchGateway {
     this.overrides = options.overrides || {};
   }
 
-  async execute({ query, limit = 10, engine = null, gateway = null, hostResultsPath = null, format = 'legacy', federated = false }) {
+  async execute({ query, limit = 10, engine = null, gateway = null, hostResultsPath = null, format = 'legacy', federated = false, federatedProfile = null }) {
     if (!query && !hostResultsPath) {
       throw new Error('--query or --host-results is required');
     }
@@ -1003,6 +1246,24 @@ export class SearchGateway {
           case 'hn-algolia':
             items = await searchHackerNews(query, limit, this.overrides);
             break;
+          case 'github':
+            items = await searchGitHub(query, limit, this.overrides);
+            break;
+          case 'arxiv':
+            items = await searchArxiv(query, limit, this.overrides);
+            break;
+          case 'semantic-scholar':
+            items = await searchSemanticScholar(query, limit, this.overrides);
+            break;
+          case 'europepmc':
+            items = await searchEuropePMC(query, limit, this.overrides);
+            break;
+          case 'tavily':
+            items = await searchTavily(query, limit, this.overrides);
+            break;
+          case 'serper':
+            items = await searchSerper(query, limit, this.overrides);
+            break;
           case 'host': {
             if (!hostResultsPath) throw new SearchProviderError('--host-results path required for host engine', 'provider_error', { provider: 'host' });
             const hostArtifact = loadHostResultsArtifact(hostResultsPath, query, this.overrides.maxResponseBytes);
@@ -1016,7 +1277,7 @@ export class SearchGateway {
             break;
           }
           default:
-            throw new Error(`Unknown engine "${engine}". Valid: duckduckgo, searxng, brave, google-cse, host, openalex, crossref, wikipedia, hn-algolia`);
+            throw new Error(`Unknown engine "${engine}". Valid: duckduckgo, searxng, brave, google-cse, host, openalex, crossref, wikipedia, hn-algolia, github, arxiv, semantic-scholar, europepmc, tavily, serper`);
         }
         finalResults = items;
         finalStatus = items.length > 0 ? 'success' : 'no_results';
@@ -1045,10 +1306,8 @@ export class SearchGateway {
       }
     } else {
       // 2. Multi-tier Provider Chain
-      // Order: Host -> Brave -> Google CSE -> Configured SearXNG -> DuckDuckGo -> Default SearXNG -> OpenAlex/Wikipedia/Crossref/HN
-      const chain = [];
-      if (gateway !== 'direct' && (hostResultsPath || process.env.D_RESEARCH_HOST_SEARCH_FILE)) {
-        chain.push({
+      const allProviders = {
+        host: {
           name: 'host',
           run: () => {
             const hostArtifact = loadHostResultsArtifact(hostResultsPath || process.env.D_RESEARCH_HOST_SEARCH_FILE, query, this.overrides.maxResponseBytes);
@@ -1059,26 +1318,59 @@ export class SearchGateway {
               });
             }
             return hostArtifact.results.slice(0, limit);
-          }
-        });
+          },
+        },
+        brave: { name: 'brave', run: () => searchBrave(query, limit, this.overrides) },
+        tavily: { name: 'tavily', run: () => searchTavily(query, limit, this.overrides) },
+        serper: { name: 'serper', run: () => searchSerper(query, limit, this.overrides) },
+        'google-cse': { name: 'google-cse', run: () => searchGoogleCSE(query, limit, this.overrides) },
+        searxng: { name: 'searxng', run: () => searchSearXNG(query, limit, this.overrides) },
+        duckduckgo: { name: 'duckduckgo', run: () => searchDuckDuckGo(query, limit, this.overrides) },
+        wikipedia: { name: 'wikipedia', run: () => searchWikipedia(query, limit, this.overrides) },
+        openalex: { name: 'openalex', run: () => searchOpenAlex(query, limit, this.overrides) },
+        crossref: { name: 'crossref', run: () => searchCrossref(query, limit, this.overrides) },
+        'hn-algolia': { name: 'hn-algolia', run: () => searchHackerNews(query, limit, this.overrides) },
+        github: { name: 'github', run: () => searchGitHub(query, limit, this.overrides) },
+        arxiv: { name: 'arxiv', run: () => searchArxiv(query, limit, this.overrides) },
+        'semantic-scholar': { name: 'semantic-scholar', run: () => searchSemanticScholar(query, limit, this.overrides) },
+        europepmc: { name: 'europepmc', run: () => searchEuropePMC(query, limit, this.overrides) },
+      };
+
+      const chain = [];
+      const addIf = (name) => {
+        if (allProviders[name]) chain.push(allProviders[name]);
+      };
+      const addKeyed = () => {
+        if (process.env.BRAVE_API_KEY) addIf('brave');
+        if (process.env.TAVILY_API_KEY) addIf('tavily');
+        if (process.env.SERPER_API_KEY) addIf('serper');
+        if (process.env.GOOGLE_CSE_KEY && process.env.GOOGLE_CSE_ID) addIf('google-cse');
+      };
+
+      if (gateway !== 'direct' && (hostResultsPath || process.env.D_RESEARCH_HOST_SEARCH_FILE)) {
+        addIf('host');
       }
-      if (process.env.BRAVE_API_KEY) {
-        chain.push({ name: 'brave', run: () => searchBrave(query, limit, this.overrides) });
+
+      if (federatedProfile) {
+        const profile = String(federatedProfile).toLowerCase().trim();
+        addKeyed();
+        if (process.env.SEARXNG_INSTANCE) addIf('searxng');
+        if (profile === 'academic') {
+          for (const p of ['openalex', 'crossref', 'arxiv', 'semantic-scholar', 'europepmc', 'wikipedia']) addIf(p);
+        } else if (profile === 'technical') {
+          for (const p of ['github', 'hn-algolia', 'arxiv', 'openalex', 'duckduckgo', 'wikipedia']) addIf(p);
+        } else if (profile === 'social') {
+          for (const p of ['hn-algolia', 'github', 'duckduckgo', 'wikipedia']) addIf(p);
+        } else {
+          for (const p of ['duckduckgo', 'wikipedia', 'openalex', 'crossref', 'github', 'arxiv', 'hn-algolia']) addIf(p);
+        }
+      } else {
+        addKeyed();
+        if (process.env.SEARXNG_INSTANCE) addIf('searxng');
+        addIf('duckduckgo');
+        if (!process.env.SEARXNG_INSTANCE) addIf('searxng');
+        for (const p of ['wikipedia', 'openalex', 'crossref', 'hn-algolia', 'github', 'arxiv', 'semantic-scholar', 'europepmc']) addIf(p);
       }
-      if (process.env.GOOGLE_CSE_KEY && process.env.GOOGLE_CSE_ID) {
-        chain.push({ name: 'google-cse', run: () => searchGoogleCSE(query, limit, this.overrides) });
-      }
-      if (process.env.SEARXNG_INSTANCE) {
-        chain.push({ name: 'searxng', run: () => searchSearXNG(query, limit, this.overrides) });
-      }
-      chain.push({ name: 'duckduckgo', run: () => searchDuckDuckGo(query, limit, this.overrides) });
-      if (!process.env.SEARXNG_INSTANCE) {
-        chain.push({ name: 'searxng', run: () => searchSearXNG(query, limit, this.overrides) });
-      }
-      chain.push({ name: 'wikipedia', run: () => searchWikipedia(query, limit, this.overrides) });
-      chain.push({ name: 'openalex', run: () => searchOpenAlex(query, limit, this.overrides) });
-      chain.push({ name: 'crossref', run: () => searchCrossref(query, limit, this.overrides) });
-      chain.push({ name: 'hn-algolia', run: () => searchHackerNews(query, limit, this.overrides) });
 
       const federatedSeen = new Set();
       const federatedBuckets = [];
@@ -1233,6 +1525,7 @@ function parseArgs(argv) {
     hostResults: null,
     searchGateway: null,
     federated: false,
+    federatedProfile: null,
     maxResponseBytes: null,
     timeoutMs: null,
     help: false,
@@ -1243,8 +1536,13 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--engine' && i + 1 < argv.length) {
       const eng = argv[++i].toLowerCase().trim();
-      if (!['duckduckgo', 'searxng', 'brave', 'google-cse', 'host', 'openalex', 'crossref', 'wikipedia', 'hn-algolia'].includes(eng)) {
-        throw new Error(`Invalid --engine: ${eng}. Must be one of duckduckgo, searxng, brave, google-cse, host, openalex, crossref, wikipedia, hn-algolia.`);
+      const validEngines = [
+        'duckduckgo', 'searxng', 'brave', 'google-cse', 'host',
+        'openalex', 'crossref', 'wikipedia', 'hn-algolia',
+        'github', 'arxiv', 'semantic-scholar', 'europepmc', 'tavily', 'serper',
+      ];
+      if (!validEngines.includes(eng)) {
+        throw new Error(`Invalid --engine: ${eng}. Must be one of ${validEngines.join(', ')}.`);
       }
       args.engine = eng;
     } else if ((arg === '--search-gateway' || arg === '--gateway') && i + 1 < argv.length) {
@@ -1255,6 +1553,13 @@ function parseArgs(argv) {
       }
       args.searchGateway = gw;
     } else if (arg === '--federated') {
+      args.federated = true;
+    } else if (arg === '--federated-profile' && i + 1 < argv.length) {
+      const prof = argv[++i].toLowerCase().trim();
+      if (!['general', 'academic', 'technical', 'social'].includes(prof)) {
+        throw new Error(`Invalid --federated-profile: ${prof}. Must be general, academic, technical, or social.`);
+      }
+      args.federatedProfile = prof;
       args.federated = true;
     } else if (arg === '--query' && i + 1 < argv.length) {
       args.query = argv[++i];
@@ -1981,6 +2286,95 @@ export async function runSelfTest() {
     console.error(`  FAIL: Test 14 threw: ${err.message}`);
   }
 
+  // Regression 15: Keyless technical/academic APIs (GitHub, arXiv, Semantic Scholar, EuropePMC), Tavily/Serper & profile routing
+  console.log('  Test 15: GitHub, arXiv, Semantic Scholar, EuropePMC, Tavily, Serper & federated-profile');
+  process.env.TAVILY_API_KEY = 'tvly-secret-test-key';
+  process.env.SERPER_API_KEY = 'srpr-secret-test-key';
+  process.env.GITHUB_TOKEN = 'ghp_secret_test_token';
+  const seenUrls15 = [];
+  setSearchTestResponse(async (url, init) => {
+    const s = String(url);
+    seenUrls15.push(s);
+    if (s.includes('api.github.com/search/repositories')) {
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        text: async () => JSON.stringify({
+          items: [{ full_name: 'd-init-d/d-research-skill', html_url: 'https://github.com/d-init-d/d-research-skill', description: 'Deep research skill', stargazers_count: 6 }],
+        }),
+      };
+    }
+    if (s.includes('api.github.com/search/issues')) {
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        text: async () => JSON.stringify({ items: [] }),
+      };
+    }
+    if (s.includes('export.arxiv.org/api/query')) {
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        text: async () => '<?xml version="1.0"?><feed><entry><id>http://arxiv.org/abs/2501.00001v1</id><title>Causal Simulation Benchmarks</title><summary>Out of sample evaluation.</summary></entry></feed>',
+      };
+    }
+    if (s.includes('api.semanticscholar.org')) {
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        text: async () => JSON.stringify({
+          data: [{ paperId: 's2-1', title: 'S2 Paper', url: 'https://www.semanticscholar.org/paper/s2-1', year: 2025, citationCount: 9, abstract: 'Abstract text.' }],
+        }),
+      };
+    }
+    if (s.includes('ebi.ac.uk/europepmc')) {
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        text: async () => JSON.stringify({
+          resultList: { result: [{ title: 'EPMC Study', doi: '10.1000/epmc1', abstractText: 'Clinical data.' }] },
+        }),
+      };
+    }
+    if (s.includes('api.tavily.com/search')) {
+      const bodyObj = init?.body ? JSON.parse(init.body) : {};
+      assert(bodyObj.api_key === 'tvly-secret-test-key', 'Tavily passes API key in POST body');
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        text: async () => JSON.stringify({ results: [{ title: 'Tavily Hit', url: 'https://example.org/tavily', content: 'Snippet' }] }),
+      };
+    }
+    if (s.includes('google.serper.dev/search')) {
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        text: async () => JSON.stringify({ organic: [{ title: 'Serper Hit', link: 'https://example.org/serper', snippet: 'Snippet' }] }),
+      };
+    }
+    return { ok: false, status: 503, statusText: 'Unavailable', headers: { get: () => null }, text: async () => 'down' };
+  });
+  try {
+    const gh = await searchGitHub('d-research-skill', 5);
+    assert(gh.length === 1 && gh[0].source_engine === 'github', 'searchGitHub parsed repo item');
+    const ax = await searchArxiv('causal simulation', 5);
+    assert(ax.length === 1 && ax[0].source_engine === 'arxiv', 'searchArxiv parsed Atom entry');
+    const s2 = await searchSemanticScholar('causal', 5);
+    assert(s2.length === 1 && s2[0].source_engine === 'semantic-scholar', 'searchSemanticScholar parsed paper');
+    const ep = await searchEuropePMC('clinical', 5);
+    assert(ep.length === 1 && ep[0].source_engine === 'europepmc', 'searchEuropePMC parsed record');
+    const tv = await searchTavily('test', 5);
+    assert(tv.length === 1 && tv[0].source_engine === 'tavily', 'searchTavily parsed POST response');
+    const sr = await searchSerper('test', 5);
+    assert(sr.length === 1 && sr[0].source_engine === 'serper', 'searchSerper parsed POST response');
+
+    const redacted = redactSecrets('err tvly-secret-test-key srpr-secret-test-key Bearer ghp_secret_test_token');
+    assert(!redacted.includes('tvly-secret') && !redacted.includes('srpr-secret') && !redacted.includes('ghp_secret'),
+      'redactSecrets scrubs Tavily/Serper/GitHub secrets');
+
+    seenUrls15.length = 0;
+    const gw = new SearchGateway();
+    const profRes = await gw.execute({ query: 'causal', limit: 6, federated: true, federatedProfile: 'academic' });
+    assert(profRes.exitCode === 0, 'academic federated-profile succeeds');
+    assert(!seenUrls15.some(u => u.includes('searx.be')), 'federatedProfile skips unconfigured searx.be');
+  } catch (err) {
+    failed++;
+    console.error(`  FAIL: Test 15 threw: ${err.message}`);
+  }
+
   } finally {
     // Explicit test transport hooks and environment never survive this runner.
     setSearchTestResponse(null);
@@ -2008,7 +2402,7 @@ async function main() {
   };
 
   if (args.help) {
-    console.log('Usage: web_search.mjs --query "<q>" [--engine duckduckgo|searxng|brave|google-cse|host|openalex|crossref|wikipedia|hn-algolia] [--federated] [--limit N] [--format legacy|envelope] [--host-results <path>] [--out <file>]');
+    console.log('Usage: web_search.mjs --query "<q>" [--engine duckduckgo|searxng|brave|google-cse|host|openalex|crossref|wikipedia|hn-algolia|github|arxiv|semantic-scholar|europepmc|tavily|serper] [--federated] [--federated-profile general|academic|technical|social] [--limit N] [--format legacy|envelope] [--host-results <path>] [--out <file>]');
     console.log('       web_search.mjs --self-test');
     return;
   }
@@ -2020,7 +2414,7 @@ async function main() {
 
   if (!args.query && !args.hostResults) {
     console.error('Error: --query or --host-results is required');
-    console.error('Usage: web_search.mjs --query "<q>" [--engine duckduckgo|searxng|brave|google-cse|host|openalex|crossref|wikipedia|hn-algolia] [--federated] [--limit N] [--format legacy|envelope] [--host-results <path>] [--out <file>]');
+    console.error('Usage: web_search.mjs --query "<q>" [--engine duckduckgo|searxng|brave|google-cse|host|openalex|crossref|wikipedia|hn-algolia|github|arxiv|semantic-scholar|europepmc|tavily|serper] [--federated] [--federated-profile general|academic|technical|social] [--limit N] [--format legacy|envelope] [--host-results <path>] [--out <file>]');
     console.error('       web_search.mjs --self-test');
     process.exit(1);
   }
@@ -2034,6 +2428,7 @@ async function main() {
     hostResultsPath: args.hostResults,
     format: args.format,
     federated: args.federated,
+    federatedProfile: args.federatedProfile,
   });
 
   const outputData = args.format === 'envelope' ? result.envelope : result.legacy;

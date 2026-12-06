@@ -58,6 +58,8 @@ CONCRETE_BACKENDS = (
     LOCAL_HASHING_BACKEND,
     SENTENCE_TRANSFORMERS_BACKEND,
     "cohere",
+    "gemini",
+    "ollama",
     "llama-cli",
 )
 BACKEND_CHOICES = (AUTO_BACKEND, *CONCRETE_BACKENDS)
@@ -281,6 +283,94 @@ def _cohere_embed(
         raise SystemExit(1)
 
 
+def _gemini_embed(
+    texts: list[str],
+    model_name: str = "text-embedding-004",
+    input_type: str = "search_document",
+) -> list[list[float]]:
+    """Embed via Gemini Embedding REST API (remote, requires GEMINI_API_KEY + opt-in)."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        print("error: GEMINI_API_KEY env var not set", file=sys.stderr)
+        raise SystemExit(1)
+    model_id = model_name.removeprefix("models/")
+    task_type = "RETRIEVAL_QUERY" if input_type == "search_query" else "RETRIEVAL_DOCUMENT"
+    requests_body = [
+        {
+            "model": f"models/{model_id}",
+            "content": {"parts": [{"text": text}]},
+            "taskType": task_type,
+        }
+        for text in texts
+    ]
+    data = json.dumps({"requests": requests_body}, allow_nan=False).encode("utf-8")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:batchEmbedContents?key={key}"
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        limits = load_limits()
+        with public_urlopen_with_redirects(
+            req,
+            timeout=limits.http_timeout_sec,
+        ) as resp:
+            result = _strict_json_loads(
+                read_http_response_bounded(resp, limits),
+                context="Gemini embedding response",
+            )
+            if not isinstance(result, dict):
+                raise ValueError("Gemini response: expected a JSON object")
+            raw_list = result.get("embeddings", [])
+            return [
+                item.get("values", [])
+                for item in raw_list
+                if isinstance(item, dict)
+            ]
+    except ResourceLimitError as exc:
+        emit_blocker_and_exit(exc)
+    except (urllib.error.URLError, urllib.error.HTTPError) as exc:
+        sanitized = str(exc).replace(key, "[REDACTED]")
+        print(f"error: Gemini embedding API request failed: {sanitized}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def _ollama_embed(
+    texts: list[str],
+    model_name: str = "nomic-embed-text",
+    ollama_url: str = "http://127.0.0.1:11434/api/embed",
+) -> list[list[float]]:
+    """Embed via local Ollama HTTP server (loopback only unless --allow-remote)."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(ollama_url)
+    host = (parsed.hostname or "").lower()
+    if host not in {"127.0.0.1", "localhost", "::1"} and not _is_remote_allowed():
+        raise ValueError("ollama backend requires loopback host unless remote embeddings are allowed")
+    data = json.dumps({"model": model_name, "input": texts}, allow_nan=False).encode("utf-8")
+    req = urllib.request.Request(
+        ollama_url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
+    limits = load_limits()
+    with urllib.request.urlopen(req, timeout=limits.http_timeout_sec) as resp:
+        result = _strict_json_loads(
+            read_http_response_bounded(resp, limits),
+            context="Ollama embedding response",
+        )
+        if not isinstance(result, dict):
+            raise ValueError("Ollama response: expected a JSON object")
+        vecs = result.get("embeddings")
+        if isinstance(vecs, list):
+            return vecs
+        single = result.get("embedding")
+        if isinstance(single, list) and len(texts) == 1:
+            return [single]
+        raise ValueError("Ollama response: missing embeddings array")
+
+
 def _llama_cli_embed(texts: list[str]) -> list[list[float]]:
     """Embed via llama-embedding CLI (local shellout)."""
     import subprocess
@@ -334,6 +424,10 @@ def _resolved_model_name(backend: str, model: str = "") -> str:
         return LOCAL_HASHING_MODEL
     if backend == "cohere":
         return model or "embed-english-v3.0"
+    if backend == "gemini":
+        return model or "text-embedding-004"
+    if backend == "ollama":
+        return model or "nomic-embed-text"
     if backend == "llama-cli":
         return model or "llama-embedding"
     return model
@@ -355,6 +449,12 @@ def embed_texts(
     if backend == "cohere":
         model_name = _resolved_model_name(backend, model)
         return _cohere_embed(texts, model_name, input_type)
+    if backend == "gemini":
+        model_name = _resolved_model_name(backend, model)
+        return _gemini_embed(texts, model_name, input_type)
+    if backend == "ollama":
+        model_name = _resolved_model_name(backend, model)
+        return _ollama_embed(texts, model_name)
     if backend == "llama-cli":
         return _llama_cli_embed(texts)
     raise ValueError(f"unknown backend: {backend}")
@@ -392,6 +492,8 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 def _write_index(
     entries: list[dict[str, Any]], out_path: Path,
     backend: str, model: str, embedding_dim: int,
+    *,
+    lexical_fallback: bool = False,
 ) -> None:
     """Write index with metadata header line."""
     if backend not in CONCRETE_BACKENDS:
@@ -417,6 +519,7 @@ def _write_index(
         "backend": backend,
         "model": model,
         "embedding_dim": embedding_dim,
+        "lexical_fallback": bool(lexical_fallback or backend == LOCAL_HASHING_BACKEND),
     }
     with out_path.open("w", encoding="utf-8") as f:
         f.write(json.dumps(header, ensure_ascii=False, allow_nan=False) + "\n")
@@ -530,9 +633,9 @@ def _is_remote_allowed() -> bool:
 
 def _check_remote(backend: str, allow_remote: bool) -> int:
     """Check remote opt-in. Returns 0 if ok, 1 if blocked."""
-    if backend == "cohere" and not allow_remote and not _is_remote_allowed():
+    if backend in {"cohere", "gemini"} and not allow_remote and not _is_remote_allowed():
         print(
-            "error: cohere backend is remote. Requires --allow-remote or "
+            f"error: {backend} backend is remote. Requires --allow-remote or "
             "D_RESEARCH_ALLOW_REMOTE_EMBEDDINGS=1",
             file=sys.stderr,
         )
@@ -625,6 +728,12 @@ def cmd_index(args: argparse.Namespace) -> int:
     backend = _resolve_cli_backend(requested_backend)
     if backend is None:
         return 1
+    lexical_fallback = requested_backend == AUTO_BACKEND and backend == LOCAL_HASHING_BACKEND
+    if lexical_fallback:
+        print(
+            "warning: sentence-transformers unavailable; falling back to lexical local-hashing backend",
+            file=sys.stderr,
+        )
     model = getattr(args, "model", "") or ""
     allow_remote = getattr(args, "allow_remote", False)
 
@@ -670,7 +779,14 @@ def cmd_index(args: argparse.Namespace) -> int:
 
     out_path = Path(args.out)
     try:
-        _write_index(entries, out_path, backend, model, embedding_dim)
+        _write_index(
+            entries,
+            out_path,
+            backend,
+            model,
+            embedding_dim,
+            lexical_fallback=lexical_fallback,
+        )
     except (OSError, TypeError, ValueError) as exc:
         print(f"error: could not write index: {exc}", file=sys.stderr)
         return 1
@@ -777,6 +893,12 @@ def cmd_query_ledger(args: argparse.Namespace) -> int:
     backend = _resolve_cli_backend(requested_backend)
     if backend is None:
         return 1
+    lexical_fallback = requested_backend == AUTO_BACKEND and backend == LOCAL_HASHING_BACKEND
+    if lexical_fallback:
+        print(
+            "warning: sentence-transformers unavailable; falling back to lexical local-hashing backend",
+            file=sys.stderr,
+        )
     model = getattr(args, "model", "") or ""
     allow_remote = getattr(args, "allow_remote", False)
 

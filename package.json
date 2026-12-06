@@ -1,6 +1,6 @@
 {
   "name": "d-research-skill-tools",
-  "version": "3.9.0",
+  "version": "3.10.0-rc.1",
   "description": "Browser-first deep research, data collection, and academic research skill for AI agents.",
   "type": "module",
   "license": "CC-BY-NC-4.0",
@@ -59,6 +59,10 @@
     "score:source": "node scripts/run_python.mjs scripts/score_source.py score",
     "ledger:sign": "node scripts/run_python.mjs scripts/evidence_ledger.py sign",
     "ledger:verify": "node scripts/run_python.mjs scripts/evidence_ledger.py verify",
+    "ledger:append": "node scripts/run_python.mjs scripts/evidence_ledger.py append",
+    "ledger:merge": "node scripts/run_python.mjs scripts/evidence_ledger.py merge",
+    "ledger:import-payload": "node scripts/run_python.mjs scripts/evidence_ledger.py import-payload",
+    "ledger:causal-export": "node scripts/run_python.mjs scripts/evidence_ledger.py causal-export",
     "plan:init": "node scripts/run_python.mjs scripts/research_plan.py init",
     "plan:check": "node scripts/run_python.mjs scripts/research_plan.py check",
     "plan:status": "node scripts/run_python.mjs scripts/research_plan.py status",
@@ -72,6 +76,9 @@
     "plan:approve": "node scripts/run_python.mjs scripts/research_plan.py approve",
     "plan:revoke": "node scripts/run_python.mjs scripts/research_plan.py revoke",
     "plan:gate": "node scripts/run_python.mjs scripts/research_plan.py gate",
+    "plan:prepare": "node scripts/run_python.mjs scripts/research_plan.py prepare",
+    "plan:verify-research": "node scripts/run_python.mjs scripts/research_plan.py verify-research",
+    "plan:verify-release": "node scripts/run_python.mjs scripts/research_plan.py verify-release",
     "policy:init": "node scripts/run_python.mjs scripts/investigation_policy.py init",
     "policy:check": "node scripts/run_python.mjs scripts/investigation_policy.py check",
     "policy:bind": "node scripts/run_python.mjs scripts/investigation_policy.py bind-authorization",
@@ -163,8 +170,8 @@
   "dResearchPackageManifest": {
     "schema_version": 1,
     "algorithm": "sha256",
-    "file_count": 256,
-    "paths_sha256": "sha256:93856a963cca57f012eb3cfd492a56ba910b6d2d96a675e96544c0d36fdd57e2"
+    "file_count": 261,
+    "paths_sha256": "sha256:a7ce94f8691ff8d3e218b475a308d65599d9f96df7c3ca18936ddd630163de80"
   },
   "dependencies": {
     "playwright": "1.61.1"

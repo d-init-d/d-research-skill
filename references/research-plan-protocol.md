@@ -474,9 +474,10 @@ requirements — e.g. a PRISMA review might add:
 
 - `templates/research-plan.json` — the starter plan with the schema
   the script enforces.
-- `scripts/research_plan.py` — `init`, `render`, `approve`, `revoke`,
+- `scripts/research_plan.py` — `init`, `prepare`, `render`, `approve`, `revoke`,
   `add-task`, `mark`, `block`, `check`, `parallelizable`, `gate`,
-  `status`, `self-test`.
+  `verify-research`, `verify-release`, `status`, `self-test`.
+- `adapters/subagent-handoff.md` — disk-shard subagent handoff & ledger merge protocol.
 - `references/evidence-ledger.md` — the ledger schema, also the
   signing flow.
 - `references/reproducibility-checklist.md` — the post-execute
