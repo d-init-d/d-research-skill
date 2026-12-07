@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-07
+
+Official stable release of Concurrent Multi-Agent Ledger & Sharding, Zero-Key
+Academic/Code Federated Search, Cross-Lingual EN↔VI Quantity Grounding,
+General Metric-Context Reconciliation, Gemini & Ollama Embeddings, Macro
+Orchestration CLIs, and Antigravity / Gemini Task Host Adapters. Promotes the
+signed `v3.10.0-rc.1` candidate snapshot without changing runtime behavior,
+dependencies, or research routes.
+
+- Deliver cross-platform file-locked `append` (with R0 + convenience metadata
+  defaults), deterministic `merge`, cloud shard `import-payload`, and
+  `causal-export` in `scripts/evidence_ledger.py`, paired with
+  `execution.ledger_shard` planning in `scripts/research_plan.py` and
+  `adapters/subagent-handoff.md`.
+- Add zero-key `github`, `arxiv`, `semantic-scholar`, and `europepmc` search
+  providers, optional `tavily`/`serper` connectors, and `--federated-profile`
+  presets in `scripts/web_search.mjs` with expanded `redactSecrets()`.
+- Add canonical quantity/unit normalization (`bps`, `%`, comma decimals) +
+  EN↔VI concept overlap in `scripts/source_grounding.py`, generalized
+  taxonomies + metric-context same-branch conflict detection in
+  `scripts/reconciliation.py`, and `gemini`/`ollama` backends with explicit
+  `lexical_fallback` signaling in `scripts/embed_corpus.py`.
+- Ship `prepare`, `verify-research`, and `verify-release` macro subcommands
+  (`scripts/research_plan.py`) alongside `adapters/antigravity.md` and
+  `adapters/gemini-task.md`.
+- Record the owner's scoped promotion decision, CI run evidence (`run 47665578621`),
+  and disclosed waivers (`independent_reviewer`, `live_dogfood`) bound to the
+  signed `v3.10.0-rc.1` candidate snapshot for upstream-attested bundling in
+  **Aleph Skill v2.12.0**.
+
+See [release notes](docs/release-v3.10.0.md) for upgrade guidance and limits.
+
 ## [3.10.0-rc.1] - 2026-12-06
 
 ### Added
@@ -1670,7 +1702,8 @@ git push origin v2.1.0 bench/v2.1 v3.0.0
   evidence-ledger schema, anti-bot fallback chain, citation export,
   systematic-review protocol, and PRISMA flow template.
 
-[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.10.0-rc.1...HEAD
+[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.10.0...HEAD
+[3.10.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0
 [3.10.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0-rc.1
 [3.9.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.9.0
 [3.9.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.9.0-rc.1
