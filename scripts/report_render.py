@@ -846,8 +846,10 @@ def _statement_supported_by_row(
     statement: str,
     row: dict[str, Any],
     workspace: Path | None = None,
+    *,
+    verified_snapshot: Any = None,
 ) -> tuple[str, str, str]:
-    """Check whether a report statement is supported by a ledger row.
+    """Check whether a report statement is supported by a ledger row & verified snapshot.
 
     Returns (status, reason, verification_method).
     Status is in: supports | refutes | contradicts | insufficient | requires_review | unsupported
@@ -857,21 +859,21 @@ def _statement_supported_by_row(
     row_evidence = (row.get("evidence") or "").strip()
     row_quote = (row.get("quote_or_anchor") or "").strip()
 
-    # RV2-01: Source snapshot grounding. When source snapshot file is available on disk,
-    # it is the authoritative ground truth; candidate-supplied row fields cannot self-certify.
-    cid = (row.get("claim_id") or "").strip()
-    snap_path = (row.get("snapshot_path") or (f"evidence/{cid}.txt" if cid else "")).strip()
+    # C01/D02: Use shared verified snapshot bytes without re-reading disk.
     snap_text: str | None = None
-    if workspace and snap_path:
-        try:
-            raw_snap_p = Path(snap_path)
-            cand_p = (workspace / raw_snap_p) if not raw_snap_p.is_absolute() else raw_snap_p
-            cand_resolved = cand_p.resolve()
-            ws_resolved = workspace.resolve()
-            if cand_resolved.is_relative_to(ws_resolved) and cand_resolved.is_file():
-                snap_text = cand_resolved.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
+    if verified_snapshot is not None:
+        if verified_snapshot.integrity_status in {"missing", "mismatch", "invalid"}:
+            rc = verified_snapshot.reason_codes[0] if verified_snapshot.reason_codes else "integrity_failure"
+            return "insufficient", rc, "normalized_span"
+        snap_text = verified_snapshot.text
+    elif workspace is not None:
+        import execution_evidence as _ee
+
+        resolved = _ee.resolve_verified_snapshot(workspace, row, strict=False)
+        if resolved.integrity_status in {"missing", "mismatch", "invalid"}:
+            rc = resolved.reason_codes[0] if resolved.reason_codes else "integrity_failure"
+            return "insufficient", rc, "normalized_span"
+        snap_text = resolved.text
 
     if snap_text is not None:
         clean_snap_toks = _normalize_tokens(snap_text)
@@ -1079,8 +1081,11 @@ def _statement_supported_by_row(
 def decompose_compound_claim(
     text: str,
     cited_rows: list[dict[str, Any]],
+    workspace: Path | None = None,
+    *,
+    verified_snapshots: dict[str, Any] | None = None,
 ) -> tuple[bool, list[dict[str, str]]]:
-    """Decompose compound sentence into sub-clauses and audit clause coverage."""
+    """Decompose compound sentence into sub-clauses and audit every clause against verified snapshot bytes."""
     clean = re.sub(r"\[ref:[^\]]+\]", "", text).strip()
     parts = re.split(
         r"\s+\b(?:and|while|whereas|as well as|but|although|và|đồng thời|trong khi|cũng như|nhưng|mặc dù)\b\s+|;\s*",
@@ -1097,17 +1102,23 @@ def decompose_compound_claim(
             continue
         matched_cid = None
         for r in cited_rows:
-            st, _, _ = _statement_supported_by_row(p_clean, r)
+            rcid = (r.get("claim_id") or "").strip()
+            vsnap = verified_snapshots.get(rcid) if verified_snapshots is not None else None
+            st, _, _ = _statement_supported_by_row(
+                p_clean, r, workspace=workspace, verified_snapshot=vsnap
+            )
             if st == "supports":
-                matched_cid = r.get("claim_id")
+                matched_cid = rcid
                 break
         if matched_cid:
             sub_clauses.append({"clause_text": p_clean, "sub_claim_id": matched_cid})
         else:
             sub_clauses.append({"clause_text": p_clean, "sub_claim_id": ""})
             has_unverified = True
-    if len(sub_clauses) > 1 and has_unverified:
-        return True, sub_clauses
+    if len(sub_clauses) > 1:
+        if has_unverified:
+            return True, sub_clauses
+        return False, sub_clauses
     return False, []
 
 
@@ -1435,6 +1446,28 @@ def parse_report_spans(
 
     process_paragraph(para_lines)
 
+    # C01/D02: Load execution evidence index once and cache verified snapshot resolutions
+    import execution_evidence as _ee
+
+    ev_index = _ee.load_evidence_index(workspace) if workspace else None
+    resolved_cache: dict[str, Any] = {}
+
+    def _get_resolved(cid_key: str, row_obj: dict[str, Any]) -> Any:
+        if cid_key not in resolved_cache:
+            if workspace is not None:
+                resolved_cache[cid_key] = _ee.resolve_verified_snapshot(
+                    workspace, row_obj, index=ev_index, strict=strict
+                )
+            else:
+                resolved_cache[cid_key] = _ee.VerifiedSnapshotResult(
+                    claim_id=cid_key,
+                    binding_id=f"gb:{cid_key}",
+                    integrity_status="legacy_unverified",
+                    reason_codes=[_ee.REASON_LEGACY_UNVERIFIED, _ee.REASON_MISSING_CAPTURE_BINDING],
+                    source_url=(row_obj.get("source_url") or "").strip() or None,
+                )
+        return resolved_cache[cid_key]
+
     # Validate and bind evidence for all spans
     for span in spans:
         if span.get("statement_type") != "factual":
@@ -1448,17 +1481,31 @@ def parse_report_spans(
             continue
 
         cited_rows = [rows_by_cid[c] for c in cids if c in rows_by_cid]
-        is_compound, sub_clauses = decompose_compound_claim(span["text"], cited_rows)
+        span_resolved = {c: _get_resolved(c, rows_by_cid[c]) for c in cids if c in rows_by_cid}
+        is_compound, sub_clauses = decompose_compound_claim(
+            span["text"], cited_rows, workspace=workspace, verified_snapshots=span_resolved
+        )
+        compound_unsupported = False
         if is_compound:
             span["is_compound_claim"] = True
             span["sub_clauses"] = sub_clauses
             uncovered_clauses = [sc["clause_text"] for sc in sub_clauses if not sc.get("sub_claim_id")]
             if uncovered_clauses:
+                compound_unsupported = True
                 for ucl in uncovered_clauses:
                     errors.append(
-                        f"COMPOUND_CLAIM_INCOMPLETE_COVERAGE (line {span['line_number']}): "
+                        f"{_ee.REASON_COMPOUND_CLAIM_UNSUPPORTED} (line {span['line_number']}): "
                         f"clause '{ucl[:80]}' unsupported by citation"
                     )
+
+        import source_grounding as _sg
+
+        matched_clauses_by_cid: dict[str, list[str]] = {}
+        if sub_clauses and not compound_unsupported and len(sub_clauses) > 1:
+            for sc in sub_clauses:
+                sc_cid = sc.get("sub_claim_id") or ""
+                if sc_cid:
+                    matched_clauses_by_cid.setdefault(sc_cid, []).append(sc["clause_text"])
 
         for cid in cids:
             row = rows_by_cid.get(cid)
@@ -1468,82 +1515,99 @@ def parse_report_spans(
                 )
                 continue
 
-            support_status, reason, method = _statement_supported_by_row(
-                span["text"], row, workspace
-            )
+            resolved = _get_resolved(cid, row)
+            integrity_status = resolved.integrity_status
+            reason_codes = list(resolved.reason_codes)
 
-            raw_url = (row.get("source_url") or "").strip()
-            if raw_url.startswith(("http://", "https://", "file://")):
-                source_url = raw_url
-            elif raw_url:
-                source_url = f"file:///{raw_url.lstrip('/')}"
+            if integrity_status in {"missing", "mismatch", "invalid"}:
+                # Integrity failure is strictly separated from semantic contradiction.
+                support_status = "insufficient"
+                reason = reason_codes[0] if reason_codes else "integrity_failure"
+                method = "unverified_legacy"
+                if _ee.REASON_INVALID_SNAPSHOT_PATH in reason_codes:
+                    errors.append(
+                        f"INVALID_SNAPSHOT_PATH (line {span['line_number']}): snapshot path escapes workspace for {cid}"
+                    )
+                elif _ee.REASON_AMBIGUOUS_CAPTURE_BINDING in reason_codes:
+                    errors.append(
+                        f"AMBIGUOUS_CAPTURE_BINDING (line {span['line_number']}): ambiguous capture binding for {cid}"
+                    )
+                elif _ee.REASON_CAPTURE_SOURCE_MISMATCH in reason_codes:
+                    errors.append(
+                        f"CAPTURE_SOURCE_MISMATCH (line {span['line_number']}): capture source mismatch for {cid}"
+                    )
+                elif _ee.REASON_SNAPSHOT_DIGEST_MISMATCH in reason_codes:
+                    errors.append(
+                        f"SNAPSHOT_DIGEST_MISMATCH (line {span['line_number']}): snapshot digest mismatch for {cid}"
+                    )
+                elif strict:
+                    errors.append(
+                        f"MISSING_CAPTURE_BINDING (line {span['line_number']}): {reason_codes} for {cid}"
+                    )
             else:
-                source_url = "https://example.com/source"
-
-            snap_path = (row.get("snapshot_path") or f"evidence/{cid}.txt").strip()
-            raw_hash = (row.get("content_hash") or row.get("snapshot_digest") or "").strip()
-            expected_digest = ""
-            if raw_hash.startswith("sha256:") and len(raw_hash) == 71:
-                expected_digest = raw_hash
-            elif len(raw_hash) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw_hash):
-                expected_digest = f"sha256:{raw_hash.lower()}"
-
-            snapshot_digest = expected_digest
-
-            if workspace:
-                try:
-                    raw_snap_p = Path(snap_path)
-                    cand_p = (workspace / raw_snap_p) if not raw_snap_p.is_absolute() else raw_snap_p
-                    cand_resolved = cand_p.resolve()
-                    ws_resolved = workspace.resolve()
-                    if not cand_resolved.is_relative_to(ws_resolved):
-                        errors.append(
-                            f"PATH_TRAVERSAL (line {span['line_number']}): snapshot path '{snap_path}' escapes workspace"
+                # Separately evaluate the report span (or its matched compound sub-clauses) against verified bytes
+                cid_clauses = matched_clauses_by_cid.get(cid)
+                if cid_clauses:
+                    support_status, reason, method = _statement_supported_by_row(
+                        cid_clauses[0], row, workspace, verified_snapshot=resolved
+                    )
+                    for extra_cl in cid_clauses[1:]:
+                        st_cl, rsn_cl, m_cl = _statement_supported_by_row(
+                            extra_cl, row, workspace, verified_snapshot=resolved
                         )
-                        support_status = "insufficient"
-                        reason = "snapshot_path_outside_workspace"
-                    elif cand_resolved.is_file():
-                        actual_digest = f"sha256:{hashlib.sha256(cand_resolved.read_bytes()).hexdigest()}"
-                        if expected_digest and expected_digest != actual_digest:
-                            errors.append(
-                                f"SNAPSHOT_TAMPER (line {span['line_number']}): snapshot digest mismatch for {snap_path}"
-                            )
-                            support_status = "contradicts"
-                            reason = "snapshot_digest_mismatch"
-                        snapshot_digest = actual_digest
-                    else:
-                        # Snapshot file missing on disk; do NOT hash source_url
-                        if strict:
-                            errors.append(
-                                f"MISSING_SNAPSHOT (line {span['line_number']}): snapshot file not found on disk: {snap_path}"
-                            )
-                            support_status = "insufficient"
-                            reason = "missing_snapshot_bytes"
-                except (ValueError, OSError) as exc:
-                    errors.append(f"SNAPSHOT_ERROR (line {span['line_number']}): {exc}")
+                        if st_cl != "supports":
+                            support_status, reason, method = st_cl, rsn_cl, m_cl
+                            break
+                else:
+                    support_status, reason, method = _statement_supported_by_row(
+                        span["text"], row, workspace, verified_snapshot=resolved
+                    )
 
-            if not snapshot_digest or not re.match(r"^sha256:[0-9a-f]{64}$", snapshot_digest):
-                snapshot_digest = f"sha256:{'0'*64}"
+                # Fix (3): Independently verify exact ledger claim text against the same verified snapshot bytes;
+                # never certify an inverse/contradicting ledger claim even if report text matches snapshot.
+                ledger_claim_text = (row.get("claim") or "").strip()
+                if integrity_status == "verified" and resolved.text is not None and ledger_claim_text:
+                    ledger_eval = _sg.assess_paraphrase_grounding(resolved.text, ledger_claim_text)
+                    ledger_sup = _sg._map_paraphrase_to_support(ledger_eval["status"])
+                    if ledger_sup == "contradicts":
+                        support_status = "contradicts"
+                        reason = f"ledger_claim_contradicts_snapshot:{ledger_eval.get('reason', 'contradicts')}"
+                    elif strict and ledger_sup != "supports" and support_status == "supports":
+                        support_status = "requires_review"
+                        reason = f"ledger_claim_unsupported:{ledger_eval.get('reason', ledger_sup)}" 
+                if reason and reason not in reason_codes:
+                    reason_codes.append(reason)
+                if compound_unsupported and _ee.REASON_COMPOUND_CLAIM_UNSUPPORTED not in reason_codes:
+                    reason_codes.append(_ee.REASON_COMPOUND_CLAIM_UNSUPPORTED)
+                if integrity_status == "legacy_unverified":
+                    method = "unverified_legacy"
+                    if strict:
+                        errors.append(
+                            f"LEGACY_UNVERIFIED (line {span['line_number']}): claim {cid} lacks verified capture binding in strict mode"
+                        )
 
             quote = (row.get("quote_or_anchor") or row.get("evidence") or row.get("claim") or span["text"]).strip()
 
             binding = {
                 "claim_id": cid,
-                "source_url": source_url,
-                "snapshot_digest": snapshot_digest,
-                "snapshot_path": snap_path,
+                "grounding_binding_id": resolved.binding_id,
+                "integrity_status": integrity_status,
+                "source_url": resolved.source_url,
+                "snapshot_digest": resolved.snapshot_sha256,
+                "snapshot_path": resolved.snapshot_path,
                 "quote": quote,
                 "support_status": support_status,
                 "verification_method": method,
-                "reason_codes": [reason] if reason else [],
+                "reason_codes": list(dict.fromkeys(reason_codes)),
             }
             span["evidence_bindings"].append(binding)
 
             if support_status in {"insufficient", "contradicts", "refutes"}:
-                errors.append(
-                    f"CITATION_MISUSE (line {span['line_number']}): claim {cid} ({support_status}) "
-                    f"does not support assertion: {span['text'][:100]}"
-                )
+                if integrity_status not in {"missing", "mismatch", "invalid"}:
+                    errors.append(
+                        f"CITATION_MISUSE (line {span['line_number']}): claim {cid} ({support_status}) "
+                        f"does not support assertion: {span['text'][:100]}"
+                    )
             elif support_status == "requires_review" and strict:
                 errors.append(
                     f"REQUIRES_REVIEW (line {span['line_number']}): claim {cid} requires review: {reason}"
@@ -1624,45 +1688,93 @@ def generate_report_claims_sidecar(
         if b.get("support_status") == "requires_review"
     )
 
-    all_snapshots_present = True
+    import execution_evidence as _ee
+
+    all_snapshots_verified = True
+    has_legacy_unverified = False
     factual_bindings_count = 0
     for s in spans:
         if s.get("statement_type") != "factual":
             continue
         for b in s.get("evidence_bindings", []):
             factual_bindings_count += 1
-            sp = b.get("snapshot_path", "").strip()
-            sd = b.get("snapshot_digest", "").strip()
-            if not sp or sd == f"sha256:{'0'*64}":
-                all_snapshots_present = False
-                break
-            cand = (workspace / sp).resolve() if not Path(sp).is_absolute() else Path(sp).resolve()
-            if not cand.is_file():
-                all_snapshots_present = False
-                break
-            try:
-                cand_digest = f"sha256:{hashlib.sha256(cand.read_bytes()).hexdigest()}"
-                if cand_digest != sd:
-                    all_snapshots_present = False
-                    break
-            except OSError:
-                all_snapshots_present = False
-                break
-        if not all_snapshots_present:
-            break
+            ist = b.get("integrity_status", "missing")
+            if ist == "legacy_unverified":
+                has_legacy_unverified = True
+                all_snapshots_verified = False
+            elif ist != "verified":
+                all_snapshots_verified = False
 
     if factual_bindings_count == 0 and uncovered > 0:
-        all_snapshots_present = False
+        all_snapshots_verified = False
 
-    err_list = list(errors or [])
+    # Emit C01 grounding-bindings.json sidecar using shared verifier (support from exact ledger claim text)
+    import source_grounding as _sg
+
+    ev_index = _ee.load_evidence_index(workspace) if workspace.is_dir() else None
+    gb_bindings: list[dict[str, Any]] = []
+    bindings_by_cid: dict[str, dict[str, Any]] = {}
+    for s in spans:
+        for b in s.get("evidence_bindings", []):
+            cid_k = b.get("claim_id")
+            if cid_k and cid_k not in bindings_by_cid:
+                bindings_by_cid[cid_k] = b
+    ledger_c01_failures: list[str] = []
+    for row in ledger_rows:
+        if (row.get("record_type") or "claim").strip().lower() not in {"", "claim"}:
+            continue
+        if not _row_is_reportable_claim(row):
+            continue
+        cid_k = (row.get("claim_id") or "").strip()
+        claim_text_k = (row.get("claim") or "").strip()
+        if not cid_k or not claim_text_k:
+            continue
+        res = _ee.resolve_verified_snapshot(workspace, row, index=ev_index, strict=strict)
+        rb = bindings_by_cid.get(cid_k)
+        c01_semantic_codes: list[str] = []
+        if res.integrity_status == "verified" and res.text is not None:
+            c01_eval = _sg.assess_paraphrase_grounding(res.text, claim_text_k)
+            c01_sup = _sg._map_paraphrase_to_support(c01_eval["status"])
+            c01_semantic_codes = _sg._compound_rejection_codes(c01_eval)
+        elif res.integrity_status in {"missing", "mismatch", "invalid"}:
+            c01_sup = "not_evaluated"
+        else:
+            # legacy_unverified
+            if strict:
+                c01_sup = "not_evaluated"
+            elif res.text is not None:
+                c01_eval = _sg.assess_paraphrase_grounding(res.text, claim_text_k)
+                c01_sup = _sg._map_paraphrase_to_support(c01_eval["status"])
+            else:
+                c01_sup = "not_evaluated"
+        if strict and (res.integrity_status != "verified" or c01_sup != "supports"):
+            ledger_c01_failures.append(f"C01_CLAIM_UNSUPPORTED:{cid_k}:{res.integrity_status}:{c01_sup}")
+        extra_rc = [c for c in (rb.get("reason_codes", []) if rb else []) if c == _ee.REASON_COMPOUND_CLAIM_UNSUPPORTED]
+        gb_bindings.append(res.to_binding_dict(support_status=c01_sup, extra_reasons=extra_rc + c01_semantic_codes))
+
+    gb_path = workspace / "grounding-bindings.json"
+    gb_digest: str | None = None
+    if ledger_path.is_file():
+        gb_sidecar = _ee.build_grounding_bindings_sidecar(workspace, ledger_path, gb_bindings)
+        gb_json = json.dumps(gb_sidecar, indent=2, ensure_ascii=False) + "\n"
+        try:
+            gb_path.write_text(gb_json, encoding="utf-8")
+            gb_digest = "sha256:" + hashlib.sha256(gb_json.encode("utf-8")).hexdigest()
+        except OSError:
+            pass
+
+    err_list = list(errors or []) + ledger_c01_failures
     if uncovered == 0 and unsupported == 0 and (not strict or requires_review == 0) and not err_list:
-        if strict and not all_snapshots_present:
+        if strict and not all_snapshots_verified:
             status = "rejected"
             assurance_tier = "degraded"
-            err_list.append("MISSING_SNAPSHOTS_IN_STRICT_MODE")
+            err_list.append("MISSING_CAPTURE_BINDING")
+        elif has_legacy_unverified:
+            status = "verified"
+            assurance_tier = "degraded"
         else:
             status = "verified"
-            assurance_tier = "strict_verified" if (strict and all_snapshots_present) else "standard_verified"
+            assurance_tier = "strict_verified" if (strict and all_snapshots_verified) else "standard_verified"
     else:
         status = "rejected"
         assurance_tier = "degraded"
@@ -1683,6 +1795,14 @@ def generate_report_claims_sidecar(
         "metadata": {
             "workspace_root": str(workspace),
             "ledger_path": rel_ledger_path,
+            **(
+                {
+                    "grounding_bindings_path": "grounding-bindings.json",
+                    "grounding_bindings_digest": gb_digest,
+                }
+                if gb_digest
+                else {}
+            ),
             "total_report_characters": len(content),
             "total_report_lines": len(content.splitlines()),
         },
@@ -2070,15 +2190,27 @@ def cmd_lint(args: argparse.Namespace) -> int:
             print(f"  - {e}", file=sys.stderr)
         return 1
 
-    # R02: On successful lint, generate or refresh the report-claims sidecar
+    # R02: On successful lint, generate or refresh sidecars unless --verify-only is set
     if report_file is not None and ledger_path.is_file():
-        sidecar = generate_report_claims_sidecar(
-            workspace, report_file, rows, spans, strict=getattr(args, "strict", False), errors=errors
-        )
-        if getattr(args, "strict", False) and sidecar.get("review_decision", {}).get("status") == "rejected":
-            reasons = sidecar.get("review_decision", {}).get("reasons", [])
-            print(f"FAIL: strict lint rejected by sidecar: {reasons}", file=sys.stderr)
-            return 1
+        if getattr(args, "verify_only", False):
+            # Read-only consumer verification: never overwrite existing sidecars
+            import execution_evidence as _ee
+
+            gb_path = workspace / "grounding-bindings.json"
+            gb_errs = _ee.verify_grounding_bindings_sidecar(
+                workspace, gb_path, ledger_path, strict=getattr(args, "strict", False)
+            )
+            if gb_errs:
+                print(f"FAIL: strict verify-only grounding-bindings check failed: {gb_errs[:3]}", file=sys.stderr)
+                return 1
+        else:
+            sidecar = generate_report_claims_sidecar(
+                workspace, report_file, rows, spans, strict=getattr(args, "strict", False), errors=errors
+            )
+            if getattr(args, "strict", False) and sidecar.get("review_decision", {}).get("status") == "rejected":
+                reasons = sidecar.get("review_decision", {}).get("reasons", [])
+                print(f"FAIL: strict lint rejected by sidecar: {reasons}", file=sys.stderr)
+                return 1
 
     print(
         f"OK: workspace lint passed "
@@ -2170,6 +2302,14 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         (ev_dir / "C002.txt").write_bytes(b"Test claim two\n")
         h1 = "sha256:" + hashlib.sha256(b"Test claim one\n").hexdigest()
         h2 = "sha256:" + hashlib.sha256(b"Test claim two\n").hexdigest()
+        (ws / "activity-log.json").write_text(json.dumps([
+            {"activity_id": "act-a", "branch_id": "documentary", "question_ids": ["Q1"], "action_type": "navigate", "outcome": "success", "started_at": "2026-05-18T00:00:00Z", "finished_at": "2026-05-18T00:00:01Z", "final_url": "https://example.com/a", "output_capture_ids": ["cap-a"]},
+            {"activity_id": "act-b", "branch_id": "documentary", "question_ids": ["Q1"], "action_type": "navigate", "outcome": "success", "started_at": "2026-05-18T00:00:02Z", "finished_at": "2026-05-18T00:00:03Z", "final_url": "https://example.com/b", "output_capture_ids": ["cap-b"]},
+        ]), encoding="utf-8")
+        (ws / "capture-records.json").write_text(json.dumps([
+            {"capture_id": "cap-a", "source_id": "src-a", "activity_id": "act-a", "branch_id": "documentary", "source_url": "https://example.com/a", "final_url": "https://example.com/a", "raw_text_ref": "evidence/C001.txt", "bytes_hash": h1, "byte_length": len(b"Test claim one\n")},
+            {"capture_id": "cap-b", "source_id": "src-b", "activity_id": "act-b", "branch_id": "documentary", "source_url": "https://example.com/b", "final_url": "https://example.com/b", "raw_text_ref": "evidence/C002.txt", "bytes_hash": h2, "byte_length": len(b"Test claim two\n")},
+        ]), encoding="utf-8")
 
         ledger_rows = [
             {
@@ -2573,8 +2713,14 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         partition_ws = Path(tmpdir) / "partition-workspace"
         partition_ws.mkdir()
         (partition_ws / "evidence").mkdir(exist_ok=True)
-        (partition_ws / "evidence/C100.txt").write_bytes(b"Verified.\n")
-        h100 = "sha256:" + hashlib.sha256(b"Verified.\n").hexdigest()
+        (partition_ws / "evidence/C100.txt").write_bytes(b"Verified public finding.\n")
+        h100 = "sha256:" + hashlib.sha256(b"Verified public finding.\n").hexdigest()
+        (partition_ws / "activity-log.json").write_text(json.dumps([
+            {"activity_id": "act-100", "branch_id": "documentary", "question_ids": ["Q1"], "action_type": "navigate", "outcome": "success", "started_at": "2026-05-18T00:00:00Z", "finished_at": "2026-05-18T00:00:01Z", "final_url": "https://example.com/official", "output_capture_ids": ["cap-100"]},
+        ]), encoding="utf-8")
+        (partition_ws / "capture-records.json").write_text(json.dumps([
+            {"capture_id": "cap-100", "source_id": "src-100", "activity_id": "act-100", "branch_id": "documentary", "source_url": "https://example.com/official", "final_url": "https://example.com/official", "raw_text_ref": "evidence/C100.txt", "bytes_hash": h100, "byte_length": len(b"Verified public finding.\n")},
+        ]), encoding="utf-8")
 
         partition_ledger = partition_ws / "evidence-ledger.csv"
         partition_rows = [
@@ -2586,7 +2732,7 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
                 "source_type": "official",
                 "access_method": "fetch",
                 "evidence": "verified",
-                "quote_or_anchor": "Verified.",
+                "quote_or_anchor": "Verified public finding.",
                 "contradiction": "none",
                 "confidence": "high",
                 "record_type": "claim",
@@ -2652,7 +2798,7 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             writer.writerows(partition_rows)
         valid_partition_report = (
             "# Investigative report\n\n"
-            "## Main findings\n\nVerified. [ref:C100]\n\n"
+            "## Main findings\n\nVerified public finding. [ref:C100]\n\n"
             "## Non-official / unverified leads\n\nLead. [ref:L100]\n\n"
             "## Blocked / prohibited sources\n\nNone.\n\n"
             "## Contradictions and unknowns\n\nNone.\n"
@@ -2690,7 +2836,7 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             errors.append("lead referenced outside lead section passed lint")
         (partition_ws / "report.md").write_text(
             valid_partition_report.replace(
-                "Verified. [ref:C100]", "Verified. [ref:C100] Excluded. [ref:E100]"
+                "Verified public finding. [ref:C100]", "Verified. [ref:C100] Excluded. [ref:E100]"
             ),
             encoding="utf-8",
         )
@@ -2778,6 +2924,12 @@ def main() -> int:
         action="store_true",
         default=False,
         help="Regenerate report-claims.json sidecar instead of failing on stale sidecar.",
+    )
+    lint_p.add_argument(
+        "--verify-only",
+        action="store_true",
+        default=False,
+        help="Read-only consumer verification: verify existing sidecars without writing or overwriting them.",
     )
 
     # self-test
