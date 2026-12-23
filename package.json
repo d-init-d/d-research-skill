@@ -170,8 +170,8 @@
   "dResearchPackageManifest": {
     "schema_version": 1,
     "algorithm": "sha256",
-    "file_count": 261,
-    "paths_sha256": "sha256:a7ce94f8691ff8d3e218b475a308d65599d9f96df7c3ca18936ddd630163de80"
+    "file_count": 263,
+    "paths_sha256": "sha256:95dca0132b843c3900ba390198f054f0f4102df9df2465a653d6532e73ba7ba4"
   },
   "dependencies": {
     "playwright": "1.61.1"
