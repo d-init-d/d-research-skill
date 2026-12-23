@@ -47,7 +47,11 @@
     "generator": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "version", "commit"],
+      "required": [
+        "name",
+        "version",
+        "commit"
+      ],
       "properties": {
         "name": {
           "type": "string",
@@ -68,11 +72,31 @@
       "type": "object",
       "description": "Optional metadata including research question, workspace identifier, or run options.",
       "properties": {
-        "workspace_root": { "type": "string" },
-        "ledger_path": { "type": "string" },
-        "ledger_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-        "total_report_characters": { "type": "integer", "minimum": 0 },
-        "total_report_lines": { "type": "integer", "minimum": 0 }
+        "workspace_root": {
+          "type": "string"
+        },
+        "ledger_path": {
+          "type": "string"
+        },
+        "ledger_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "total_report_characters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_report_lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "grounding_bindings_path": {
+          "type": "string"
+        },
+        "grounding_bindings_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
       }
     },
     "spans": {
@@ -166,10 +190,18 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["clause_text", "sub_claim_id"],
+            "required": [
+              "clause_text",
+              "sub_claim_id"
+            ],
             "properties": {
-              "clause_text": { "type": "string" },
-              "sub_claim_id": { "type": "string", "pattern": "^C[0-9]{3,}$" }
+              "clause_text": {
+                "type": "string"
+              },
+              "sub_claim_id": {
+                "type": "string",
+                "pattern": "^C[0-9]{3,}$"
+              }
             }
           },
           "description": "Decomposed sub-clauses when is_compound_claim is true."
@@ -185,12 +217,20 @@
       "allOf": [
         {
           "if": {
-            "properties": { "statement_type": { "const": "factual" } }
+            "properties": {
+              "statement_type": {
+                "const": "factual"
+              }
+            }
           },
           "then": {
             "properties": {
-              "claim_ids": { "minItems": 1 },
-              "evidence_bindings": { "minItems": 1 }
+              "claim_ids": {
+                "minItems": 1
+              },
+              "evidence_bindings": {
+                "minItems": 1
+              }
             }
           }
         }
@@ -215,26 +255,43 @@
           "description": "Target claim identifier in the evidence ledger."
         },
         "source_url": {
-          "type": "string",
-          "format": "uri",
-          "description": "Source canonical URI or local file URI."
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Source canonical URI or local file URI, or null if unknown."
         },
         "snapshot_digest": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^sha256:[0-9a-f]{64}$",
-          "description": "Cryptographic SHA-256 digest of the raw snapshot artifact."
+          "description": "Cryptographic SHA-256 digest of the raw snapshot artifact, or null if unknown."
         },
         "snapshot_path": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 1,
-          "description": "Relative workspace path to the immutable snapshot file on disk."
+          "description": "Relative workspace path to the immutable snapshot file on disk, or null if unknown."
         },
         "snapshot_offsets": {
           "type": "object",
-          "required": ["start_offset", "end_offset"],
+          "required": [
+            "start_offset",
+            "end_offset"
+          ],
           "properties": {
-            "start_offset": { "type": "integer", "minimum": 0 },
-            "end_offset": { "type": "integer", "minimum": 1 }
+            "start_offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "end_offset": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
           "description": "Byte or character offsets inside snapshot where verbatim quote is anchored."
         },
@@ -266,8 +323,29 @@
         },
         "reason_codes": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Diagnostic codes emitted during classification (e.g. NUMBER_MISMATCH, NEGATION_INVERTED)."
+        },
+        "grounding_binding_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "Optional reference to grounding-bindings.json binding_id (C01)."
+        },
+        "integrity_status": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "missing",
+            "mismatch",
+            "invalid",
+            "legacy_unverified"
+          ],
+          "description": "Separated capture integrity status from C01 grounding-bindings contract."
         }
       }
     },
@@ -311,15 +389,28 @@
         },
         "reasons": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Structured explanation of non-zero rejection or review flags."
         },
         "reviewer": {
           "type": "object",
           "properties": {
-            "entity": { "type": "string" },
-            "role": { "type": "string", "enum": ["independent_evaluator", "cli_gate", "human_expert"] },
-            "signature": { "type": "string" }
+            "entity": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "independent_evaluator",
+                "cli_gate",
+                "human_expert"
+              ]
+            },
+            "signature": {
+              "type": "string"
+            }
           },
           "description": "Independent reviewer identity, isolated from the authoring agent."
         },
@@ -342,12 +433,20 @@
       "allOf": [
         {
           "if": {
-            "properties": { "status": { "const": "verified" } }
+            "properties": {
+              "status": {
+                "const": "verified"
+              }
+            }
           },
           "then": {
             "properties": {
-              "uncovered_factual_spans_count": { "const": 0 },
-              "unsupported_claims_count": { "const": 0 }
+              "uncovered_factual_spans_count": {
+                "const": 0
+              },
+              "unsupported_claims_count": {
+                "const": 0
+              }
             }
           }
         }

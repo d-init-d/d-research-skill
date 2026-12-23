@@ -1,5 +1,7 @@
 # D Research
 
+> **v3.11.0-rc.1** · Release candidate. Use the supplied archives and verify SHA-256. GitHub download examples below refer to the earlier public stable version.
+
 **Production-grade research skill for AI agents: search, browser automation, APIs, archives, extraction, evidence ledgers, and reproducible evals.**
 
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)

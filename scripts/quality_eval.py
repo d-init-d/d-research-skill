@@ -2370,6 +2370,26 @@ def run_fuzz(seed: int = FUZZ_SEED, rounds: int = 64) -> list[tuple[str, bool, s
             ',,"",not_checked,prov:1,claim\n',
             encoding="utf-8",
         )
+        # A strict positive needs an actual capture bound to its activity and
+        # ledger digest. The snapshot alone is not proof of capture provenance.
+        (ws / "activity-log.json").write_text(
+            json.dumps([{
+                "activity_id": "prov:1", "branch_id": "documentary",
+                "question_ids": ["Q1"], "action_type": "navigate",
+                "outcome": "success", "started_at": "2026-01-01T00:00:00Z",
+                "finished_at": "2026-01-01T00:00:01Z",
+                "final_url": "https://example.com", "output_capture_ids": ["cap-fuzz"],
+            }]), encoding="utf-8",
+        )
+        (ws / "capture-records.json").write_text(
+            json.dumps([{
+                "capture_id": "cap-fuzz", "source_id": "src-fuzz",
+                "activity_id": "prov:1", "branch_id": "documentary",
+                "source_url": "https://example.com", "final_url": "https://example.com",
+                "raw_text_ref": "evidence/C001.txt", "bytes_hash": h_fuzz,
+                "byte_length": len(b"Test claim one\n"),
+            }]), encoding="utf-8",
+        )
         (ws / "report.md").write_text("# Report\n\nNo claim refs here.\n", encoding="utf-8")
         ns = argparse.Namespace(
             workspace=str(ws),
@@ -2383,7 +2403,7 @@ def run_fuzz(seed: int = FUZZ_SEED, rounds: int = 64) -> list[tuple[str, bool, s
         results.append(
             (
                 "report_claim_marker_lint",
-                rc_lint != 0,
+                rc_lint != 0 and "ledger claim not referenced in report: C001" in buf.getvalue(),
                 f"lint_rc={rc_lint} (expect fail without [ref:C001])",
             )
         )
@@ -2393,11 +2413,22 @@ def run_fuzz(seed: int = FUZZ_SEED, rounds: int = 64) -> list[tuple[str, bool, s
         )
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc_ok = rr.cmd_lint(ns)
+        bindings_path = ws / "grounding-bindings.json"
+        bindings = json.loads(bindings_path.read_text(encoding="utf-8"))["bindings"] if rc_ok == 0 and bindings_path.is_file() else []
+        # Reuse the same valid, referenced claim after tampering with its capture.
+        # Strict rejection must be due to failed snapshot integrity, not a missing ref.
+        (ev_dir / "C001.txt").write_bytes(b"Test claim one\nTAMPERED\n")
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc_tamper = rr.cmd_lint(ns)
         results.append(
             (
                 "report_lint_no_false_coverage",
-                rc_ok == 0,
-                f"lint_rc={rc_ok}",
+                rc_ok == 0 and len(bindings) == 1
+                and bindings[0]["claim_id"] == "C001"
+                and bindings[0]["integrity_status"] == "verified"
+                and bindings[0]["support_status"] == "supports"
+                and rc_tamper != 0,
+                f"lint_rc={rc_ok} bindings={len(bindings)} tamper_rc={rc_tamper}",
             )
         )
 

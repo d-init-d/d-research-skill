@@ -2239,7 +2239,7 @@ def _rendered_citations_exist(plan_path: Path) -> tuple[bool, str]:
 
 
 def _claim_coverage_complete(plan: dict[str, Any], plan_path: Path) -> tuple[bool, str]:
-    """Require report_render lint on the exact declared final report only."""
+    """Strictly verify existing sidecars BEFORE any lint, never mutating or overwriting on verify."""
     base = _plan_dir(plan_path)
     report = _find_final_report(plan, plan_path)
     if report is None:
@@ -2247,6 +2247,56 @@ def _claim_coverage_complete(plan: dict[str, Any], plan_path: Path) -> tuple[boo
     script = Path(__file__).resolve().parent / "report_render.py"
     if not script.exists():
         return False, "report_render.py not found"
+
+    # STEP 1: Strictly verify existing sidecars BEFORE running lint (read-only; leave bytes intact on failure)
+    sidecar_path = base / "report-claims.json"
+    if not sidecar_path.is_file():
+        cand_sidecars = [
+            report.parent / "report-claims.json",
+            report.parent / (report.stem + ".claims.json"),
+        ]
+        sidecar_path = next((p for p in cand_sidecars if p.is_file()), sidecar_path)
+
+    if not sidecar_path.is_file():
+        return False, "report-claims.json sidecar not found (generate explicitly via report_render.py lint --strict)"
+
+    try:
+        sidecar_data = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        if not isinstance(sidecar_data, dict):
+            return False, "report-claims.json must be a JSON object"
+        actual_report_digest = "sha256:" + hashlib.sha256(report.read_bytes()).hexdigest()
+        if sidecar_data.get("report_digest") != actual_report_digest:
+            return False, "report-claims.json report_digest mismatch (stale or forged sidecar)"
+        decision = sidecar_data.get("review_decision", {})
+        if decision.get("status") != "verified":
+            return False, f"claim coverage status is {decision.get('status')}, expected verified"
+        if decision.get("assurance_tier") != "strict_verified":
+            return False, f"claim coverage assurance_tier is {decision.get('assurance_tier')}, expected strict_verified"
+        if decision.get("unsupported_claims_count", 0) > 0:
+            return False, f"claim coverage has {decision.get('unsupported_claims_count')} unsupported claims"
+        if decision.get("uncovered_factual_spans_count", 0) > 0:
+            return False, f"claim coverage has {decision.get('uncovered_factual_spans_count')} uncovered factual spans"
+        # C01/D03: Consumer verification of existing grounding-bindings.json (zero-trust, read-only)
+        ledger_p = base / "evidence-ledger.csv"
+        if ledger_p.is_file():
+            gb_path = base / "grounding-bindings.json"
+            if not gb_path.is_file():
+                return False, "grounding-bindings.json sidecar not found (generate explicitly via report_render.py lint --strict)"
+            expected_gb_digest = (sidecar_data.get("metadata") or {}).get("grounding_bindings_digest")
+            if not expected_gb_digest:
+                return False, "report-claims.json missing required metadata.grounding_bindings_digest"
+            actual_gb_digest = "sha256:" + hashlib.sha256(gb_path.read_bytes()).hexdigest()
+            if actual_gb_digest != expected_gb_digest:
+                return False, "grounding-bindings.json digest mismatch with report-claims.json"
+            import execution_evidence as _ee
+
+            gb_errs = _ee.verify_grounding_bindings_sidecar(base, gb_path, ledger_p, strict=True)
+            if gb_errs:
+                return False, f"grounding-bindings verification failed: {'; '.join(gb_errs[:3])}"
+    except Exception as exc:
+        return False, f"could not read report-claims.json: {exc}"
+
+    # STEP 2: Re-verify report & ledger via report_render lint --strict --verify-only (read-only, no sidecar overwrite)
     import subprocess
 
     res = subprocess.run(
@@ -2259,6 +2309,7 @@ def _claim_coverage_complete(plan: dict[str, Any], plan_path: Path) -> tuple[boo
             "--report",
             str(report),
             "--strict",
+            "--verify-only",
         ],
         capture_output=True,
         text=True,
@@ -2267,31 +2318,6 @@ def _claim_coverage_complete(plan: dict[str, Any], plan_path: Path) -> tuple[boo
     if res.returncode != 0:
         detail = res.stderr.strip() or res.stdout.strip() or "claim coverage failed"
         return False, detail
-
-    sidecar_path = base / "report-claims.json"
-    if not sidecar_path.is_file():
-        cand_sidecars = [
-            report.parent / "report-claims.json",
-            report.parent / (report.stem + ".claims.json"),
-        ]
-        sidecar_path = next((p for p in cand_sidecars if p.is_file()), sidecar_path)
-
-    if sidecar_path.is_file():
-        try:
-            sidecar_data = json.loads(sidecar_path.read_text(encoding="utf-8"))
-            decision = sidecar_data.get("review_decision", {})
-            if decision.get("status") != "verified":
-                return False, f"claim coverage status is {decision.get('status')}, expected verified"
-            if decision.get("assurance_tier") != "strict_verified":
-                return False, f"claim coverage assurance_tier is {decision.get('assurance_tier')}, expected strict_verified"
-            if decision.get("unsupported_claims_count", 0) > 0:
-                return False, f"claim coverage has {decision.get('unsupported_claims_count')} unsupported claims"
-            if decision.get("uncovered_factual_spans_count", 0) > 0:
-                return False, f"claim coverage has {decision.get('uncovered_factual_spans_count')} uncovered factual spans"
-        except Exception as exc:
-            return False, f"could not read report-claims.json: {exc}"
-    else:
-        return False, "report-claims.json sidecar not found"
 
     return True, f"claim coverage 100% on {report}"
 
@@ -4027,6 +4053,8 @@ def cmd_verify_release(args: argparse.Namespace) -> int:
             return render_proc.returncode
 
     lint_cmd = [sys.executable, str(report_script), "lint", "--workspace", str(base), "--strict"]
+    if not args.render:
+        lint_cmd.append("--verify-only")
     if args.report:
         lint_cmd.extend(["--report", str(args.report)])
     lint_proc = subprocess.run(

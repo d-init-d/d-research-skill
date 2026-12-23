@@ -312,8 +312,28 @@ def _has_negator(text: str) -> bool:
     return bool(re.search(r"\b(?:not|never|no|false|incorrect|không|chưa|chẳng|sai|bác bỏ)\b", expanded))
 
 
-def assess_paraphrase_grounding(source: str, statement: str) -> dict[str, Any]:
-    """Evaluate literal or paraphrase grounding with exact numeric and polarity consistency."""
+_COMPOUND_CLAUSE_SPLIT_RE = re.compile(
+    r"\s*(?:;\s*|\b(?:and|while|whereas|but|và|nhưng|trong khi)\b)\s*",
+    re.IGNORECASE,
+)
+
+
+def _split_explicit_compound_clauses(statement: str) -> list[str]:
+    """Split only on explicit coordinating conjunctions when every clause has lexical anchors."""
+    cleaned = re.sub(r"\[(?:C\d+|ref:[^\]]+)\]", "", statement).strip()
+    parts = [part.strip(" .,;:") for part in _COMPOUND_CLAUSE_SPLIT_RE.split(cleaned) if part.strip(" .,;:")]
+    if len(parts) < 2:
+        return []
+    for part in parts:
+        toks = _content_tokens(part)
+        nums = _numeric_tokens(part)
+        if len(toks) < 2 and not (len(toks) >= 1 and len(nums) >= 1):
+            return []
+    return parts
+
+
+def _assess_single_statement_grounding(source: str, statement: str) -> dict[str, Any]:
+    """Evaluate a single (non-split) statement for literal or paraphrase grounding."""
     base = assess_source_context(source, statement)
     if base.status == "supports":
         return {
@@ -442,30 +462,124 @@ def assess_paraphrase_grounding(source: str, statement: str) -> dict[str, Any]:
     }
 
 
-def audit_ledger_grounding(ledger_path: Path, workspace_dir: Path | None = None) -> dict[str, Any]:
-    """Audit claim rows in an evidence-ledger CSV against captured text or row evidence."""
-    capture_texts: dict[str, str] = {}
-    if workspace_dir:
-        for cap_name in ("capture-records.json", "research-output/capture-records.json"):
-            cap_file = workspace_dir / cap_name
-            if cap_file.is_file():
-                raw = json.loads(cap_file.read_text(encoding="utf-8"))
-                items = raw if isinstance(raw, list) else (raw.get("records") or raw.get("captures") or [])
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    url = str(item.get("final_url") or item.get("source_url") or "").strip()
-                    ref = str(item.get("raw_text_ref") or "").strip()
-                    if url and ref:
-                        text_path = (workspace_dir / ref) if not Path(ref).is_absolute() else Path(ref)
-                        if text_path.is_file():
-                            capture_texts[url] = text_path.read_text(encoding="utf-8", errors="replace")
+def assess_paraphrase_grounding(source: str, statement: str) -> dict[str, Any]:
+    """Evaluate literal or paraphrase grounding with conservative per-clause guard for explicit compound claims."""
+    base = assess_source_context(source, statement)
+    if base.status == "supports":
+        return {
+            "status": "literal_supported",
+            "reason": base.reason,
+            "excerpt": base.excerpt,
+            "token_overlap": 1.0,
+            "numeric_match": True,
+        }
+    if base.status == "contradicts":
+        return {
+            "status": "contradicted",
+            "reason": base.reason,
+            "excerpt": base.excerpt,
+            "token_overlap": 0.0,
+            "numeric_match": False,
+        }
+
+    clauses = _split_explicit_compound_clauses(statement)
+    if clauses:
+        clause_toks_list = [_content_tokens(c) for c in clauses]
+        clause_nums_list = [_numeric_tokens(c) for c in clauses]
+        clause_results = []
+        for idx, clause in enumerate(clauses):
+            res = _assess_single_statement_grounding(source, clause)
+            if res["status"] in {"paraphrase_supported", "contradicted"}:
+                other_toks = set().union(*(clause_toks_list[j] for j in range(len(clauses)) if j != idx))
+                distinctive_toks = clause_toks_list[idx] - other_toks
+                other_nums = set().union(*(clause_nums_list[j] for j in range(len(clauses)) if j != idx))
+                distinctive_nums = clause_nums_list[idx] - other_nums
+                excerpt = res.get("excerpt", "")
+                excerpt_toks = _content_tokens(excerpt)
+                excerpt_nums = _numeric_tokens(excerpt)
+                missing_tok_anchor = bool(distinctive_toks) and not bool(distinctive_toks & excerpt_toks)
+                missing_num_anchor = bool(distinctive_nums) and not bool(distinctive_nums & excerpt_nums) and not bool(res.get("numeric_match"))
+                if missing_tok_anchor or missing_num_anchor:
+                    res = {
+                        "status": "ungrounded_requires_review",
+                        "reason": "compound_clause_missing_distinctive_anchor",
+                        "excerpt": excerpt,
+                        "token_overlap": res.get("token_overlap", 0.0),
+                        "numeric_match": False,
+                    }
+            clause_results.append(res)
+        for res in clause_results:
+            if res["status"] == "contradicted":
+                return {
+                    "status": "contradicted",
+                    "reason": "compound_clause_contradicted",
+                    "excerpt": res.get("excerpt", ""),
+                    "token_overlap": res.get("token_overlap", 0.0),
+                    "numeric_match": bool(res.get("numeric_match", False)),
+                }
+        if all(res["status"] in {"literal_supported", "paraphrase_supported"} for res in clause_results):
+            excerpts = [res["excerpt"] for res in clause_results if res.get("excerpt")]
+            return {
+                "status": "paraphrase_supported",
+                "reason": "compound_all_clauses_supported",
+                "excerpt": " | ".join(excerpts),
+                "token_overlap": round(min(float(res.get("token_overlap", 0.0)) for res in clause_results), 4),
+                "numeric_match": True,
+            }
+        first_ungrounded = next(
+            (res for res in clause_results if res["status"] not in {"literal_supported", "paraphrase_supported"}),
+            clause_results[0],
+        )
+        return {
+            "status": "ungrounded_requires_review",
+            "reason": "compound_clause_requires_review",
+            "excerpt": first_ungrounded.get("excerpt", ""),
+            "token_overlap": round(min(float(res.get("token_overlap", 0.0)) for res in clause_results), 4),
+            "numeric_match": all(bool(res.get("numeric_match", False)) for res in clause_results),
+        }
+
+    return _assess_single_statement_grounding(source, statement)
+
+
+def _map_paraphrase_to_support(paraphrase_status: str) -> str:
+    if paraphrase_status in {"literal_supported", "paraphrase_supported"}:
+        return "supports"
+    if paraphrase_status == "contradicted":
+        return "contradicts"
+    return "requires_review"
+
+
+def _compound_rejection_codes(assessment: dict[str, Any]) -> list[str]:
+    """Stable C01 diagnostic for an evaluated, unsupported explicit compound."""
+    reason = assessment.get("reason")
+    if reason in {"compound_clause_contradicted", "compound_clause_requires_review",
+                  "compound_clause_missing_distinctive_anchor"} and _map_paraphrase_to_support(
+                      str(assessment.get("status", ""))) != "supports":
+        from execution_evidence import REASON_COMPOUND_CLAIM_UNSUPPORTED
+        return [REASON_COMPOUND_CLAIM_UNSUPPORTED]
+    return []
+
+
+def audit_ledger_grounding(
+    ledger_path: Path,
+    workspace_dir: Path | None = None,
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Audit claim rows in an evidence-ledger CSV using shared verified snapshot accessor (C01)."""
+    import execution_evidence as _ee
+
+    ev_index = _ee.load_evidence_index(workspace_dir) if workspace_dir else None
 
     with ledger_path.open("r", encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
 
     findings: list[dict[str, Any]] = []
+    bindings: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
+    integrity_counts: dict[str, int] = {}
+    support_counts: dict[str, int] = {}
+
     for row in rows:
         if (row.get("record_type") or "").strip().lower() not in {"", "claim"}:
             continue
@@ -473,50 +587,120 @@ def audit_ledger_grounding(ledger_path: Path, workspace_dir: Path | None = None)
         claim_text = (row.get("claim") or "").strip()
         if not claim_id or not claim_text:
             continue
-        src_url = (row.get("source_url") or "").strip()
-        capture_body = capture_texts.get(src_url)
-        if capture_body:
-            assessment = assess_paraphrase_grounding(capture_body, claim_text)
+
+        if workspace_dir is not None:
+            resolved = _ee.resolve_verified_snapshot(
+                workspace_dir, row, index=ev_index, strict=strict
+            )
         else:
-            quote = (row.get("quote_or_anchor") or "").strip()
-            evidence = (row.get("evidence") or "").strip()
-            assessment = assess_paraphrase_grounding(quote, claim_text) if quote else None
-            if assessment is None or assessment["status"] not in {"literal_supported", "paraphrase_supported", "contradicted"}:
-                if evidence:
-                    ev_assessment = assess_paraphrase_grounding(evidence, claim_text)
-                    if (
-                        ev_assessment["status"] == "ungrounded_requires_review"
-                        and ev_assessment["reason"] == "attributed_or_qualified_source_span"
-                        and quote
-                        and not _has_negator(evidence)
-                        and not re.search(r"\b(?:if|whether|allegedly|rumor|unverified)\b", normalize(evidence))
-                    ):
-                        # Evaluate paraphrase overlap on the anchor quote + evidence body cleanly.
-                        combined = f"{quote}. {evidence}"
-                        q_tokens = _content_tokens(claim_text)
-                        c_tokens = _content_tokens(combined)
-                        q_nums = _numeric_tokens(claim_text)
-                        c_nums = _numeric_tokens(combined)
-                        overlap = len(q_tokens & c_tokens) / max(1, len(q_tokens))
-                        if overlap >= 0.6 and (q_nums <= c_nums) and (_has_negator(claim_text) == _has_negator(combined)):
-                            ev_assessment = {
-                                "status": "paraphrase_supported",
-                                "reason": "token_and_numeric_paraphrase_overlap",
-                                "excerpt": quote,
-                                "token_overlap": round(overlap, 4),
-                                "numeric_match": True,
-                            }
-                    assessment = ev_assessment
-                elif assessment is None:
-                    assessment = assess_paraphrase_grounding("", claim_text)
+            src_url = (row.get("source_url") or "").strip() or None
+            resolved = _ee.VerifiedSnapshotResult(
+                claim_id=claim_id,
+                binding_id=f"gb:{claim_id}",
+                integrity_status="legacy_unverified",
+                reason_codes=[_ee.REASON_LEGACY_UNVERIFIED, _ee.REASON_MISSING_CAPTURE_BINDING],
+                source_url=src_url,
+            )
+
+        integrity_status = resolved.integrity_status
+        reason_codes = list(resolved.reason_codes)
+
+        if integrity_status == "verified" and resolved.text is not None:
+            assessment = assess_paraphrase_grounding(resolved.text, claim_text)
+            support_status = _map_paraphrase_to_support(assessment["status"])
+        elif integrity_status in {"missing", "mismatch", "invalid"}:
+            # Integrity failure is never conflated with contradiction; semantic support is not evaluated.
+            assessment = {
+                "status": "unverified",
+                "reason": reason_codes[0] if reason_codes else "integrity_failure",
+                "excerpt": "",
+                "token_overlap": 0.0,
+                "numeric_match": False,
+            }
+            support_status = "not_evaluated"
+        else:
+            # legacy_unverified (either ledger-only or legacy snapshot without capture record)
+            if strict:
+                assessment = {
+                    "status": "unverified",
+                    "reason": reason_codes[0] if reason_codes else _ee.REASON_LEGACY_UNVERIFIED,
+                    "excerpt": "",
+                    "token_overlap": 0.0,
+                    "numeric_match": False,
+                }
+                support_status = "not_evaluated"
+            elif resolved.text is not None:
+                assessment = assess_paraphrase_grounding(resolved.text, claim_text)
+                support_status = _map_paraphrase_to_support(assessment["status"])
+            else:
+                quote = (row.get("quote_or_anchor") or "").strip()
+                evidence = (row.get("evidence") or "").strip()
+                assessment = assess_paraphrase_grounding(quote, claim_text) if quote else None
+                if assessment is None or assessment["status"] not in {"literal_supported", "paraphrase_supported", "contradicted"}:
+                    if evidence:
+                        ev_assessment = assess_paraphrase_grounding(evidence, claim_text)
+                        if (
+                            ev_assessment["status"] == "ungrounded_requires_review"
+                            and ev_assessment["reason"] == "attributed_or_qualified_source_span"
+                            and quote
+                            and not _has_negator(evidence)
+                            and not re.search(r"\b(?:if|whether|allegedly|rumor|unverified)\b", normalize(evidence))
+                        ):
+                            combined = f"{quote}. {evidence}"
+                            q_tokens = _content_tokens(claim_text)
+                            c_tokens = _content_tokens(combined)
+                            q_nums = _numeric_tokens(claim_text)
+                            c_nums = _numeric_tokens(combined)
+                            overlap = len(q_tokens & c_tokens) / max(1, len(q_tokens))
+                            if overlap >= 0.6 and (q_nums <= c_nums) and (_has_negator(claim_text) == _has_negator(combined)):
+                                ev_assessment = {
+                                    "status": "paraphrase_supported",
+                                    "reason": "token_and_numeric_paraphrase_overlap",
+                                    "excerpt": quote,
+                                    "token_overlap": round(overlap, 4),
+                                    "numeric_match": True,
+                                }
+                        assessment = ev_assessment
+                    elif assessment is None:
+                        assessment = assess_paraphrase_grounding("", claim_text)
+                support_status = _map_paraphrase_to_support(assessment["status"])
+
         status = assessment["status"]
         counts[status] = counts.get(status, 0) + 1
-        findings.append({"claim_id": claim_id, **assessment})
+        integrity_counts[integrity_status] = integrity_counts.get(integrity_status, 0) + 1
+        support_counts[support_status] = support_counts.get(support_status, 0) + 1
+        semantic_codes = _compound_rejection_codes(assessment) if integrity_status == "verified" else []
+        reason_codes = list(dict.fromkeys(reason_codes + semantic_codes))
+        bindings.append(resolved.to_binding_dict(support_status=support_status, extra_reasons=semantic_codes))
+        findings.append({
+            "claim_id": claim_id,
+            "binding_id": resolved.binding_id,
+            "integrity_status": integrity_status,
+            "support_status": support_status,
+            "reason_codes": reason_codes,
+            **assessment,
+        })
 
+    sidecar = (
+        _ee.build_grounding_bindings_sidecar(workspace_dir or ledger_path.parent, ledger_path, bindings)
+        if ledger_path.is_file()
+        else None
+    )
+    strict_ok = all(
+        f["integrity_status"] == "verified" and f["support_status"] == "supports"
+        for f in findings
+    )
     return {
+        "contract_version": _ee.GROUNDING_BINDINGS_CONTRACT_VERSION,
+        "verifier_version": _ee.GROUNDING_BINDINGS_VERIFIER_VERSION,
+        "strict": strict,
+        "strict_ok": strict_ok,
         "total_claims": len(findings),
         "counts": counts,
+        "integrity_counts": integrity_counts,
+        "support_counts": support_counts,
         "findings": findings,
+        "grounding_bindings": sidecar,
     }
 
 
@@ -562,6 +746,8 @@ def main(argv: list[str] | None = None) -> int:
     p_aud.add_argument("--ledger", required=True, help="Path to evidence-ledger.csv")
     p_aud.add_argument("--workspace", default="", help="Optional workspace directory with capture-records.json")
     p_aud.add_argument("--out", default="", help="Optional JSON output path")
+    p_aud.add_argument("--bindings-out", default="", help="Optional path to write grounding-bindings.json sidecar")
+    p_aud.add_argument("--strict", action="store_true", help="Fail unless all claims have verified capture integrity and supports status")
 
     sub.add_parser("self-test", help="Run offline source_grounding self-tests")
 
@@ -574,13 +760,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "audit-ledger":
         ws = Path(args.workspace) if args.workspace else None
-        payload = audit_ledger_grounding(Path(args.ledger), workspace_dir=ws)
+        payload = audit_ledger_grounding(Path(args.ledger), workspace_dir=ws, strict=bool(args.strict))
         rendered = json.dumps(payload, indent=2, ensure_ascii=False)
+        if args.bindings_out and payload.get("grounding_bindings") is not None:
+            Path(args.bindings_out).write_text(
+                json.dumps(payload["grounding_bindings"], indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
         if args.out:
             Path(args.out).write_text(rendered + "\n", encoding="utf-8")
             print(f"wrote {args.out}")
         else:
             print(rendered)
+        if args.strict and not payload.get("strict_ok", False):
+            return 1
         return 0
     return 1
 

@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://d-research.local/contracts/v1/grounding-bindings.schema.json",
+  "title": "D Research Grounding Bindings Sidecar Schema (C01)",
+  "description": "Authoritative contract for grounding-bindings.json linking evidence-ledger claims to verified immutable execution captures with separated integrity_status and support_status.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "verifier_version",
+    "ledger",
+    "bindings"
+  ],
+  "properties": {
+    "contract_version": {
+      "type": "string",
+      "const": "d-research.grounding-bindings/v1"
+    },
+    "verifier_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Actual contract and implementation version string of the verifier."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ledger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$",
+          "description": "Workspace-relative POSIX path to the evidence ledger CSV."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Exact SHA-256 digest of the raw ledger bytes."
+        }
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GroundingBinding"
+      }
+    }
+  },
+  "$defs": {
+    "GroundingBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "binding_id",
+        "claim_id",
+        "capture_id",
+        "source_id",
+        "activity_id",
+        "source_url",
+        "snapshot_path",
+        "snapshot_sha256",
+        "byte_length",
+        "integrity_status",
+        "support_status",
+        "reason_codes"
+      ],
+      "properties": {
+        "binding_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^gb:[A-Za-z0-9_.:-]+$"
+        },
+        "claim_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capture_id": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "source_id": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "activity_id": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "source_url": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "snapshot_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
+        },
+        "snapshot_sha256": {
+          "type": ["string", "null"],
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "byte_length": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "integrity_status": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "missing",
+            "mismatch",
+            "invalid",
+            "legacy_unverified"
+          ]
+        },
+        "support_status": {
+          "type": "string",
+          "enum": [
+            "supports",
+            "contradicts",
+            "requires_review",
+            "not_evaluated"
+          ]
+        },
+        "reason_codes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.11.0-rc.1] - 2026-12-23
+
+Release candidate for evaluation and independent review.
+
+- Bind claims to verified capture bytes and expose v1 grounding sidecars.
+- Check explicit compounds per clause and retain structured rejection codes.
+- Revalidate existing sidecars without refreshing evidence during verification.
+
 ## [3.10.0] - 2026-12-07
 
 Official stable release of Concurrent Multi-Agent Ledger & Sharding, Zero-Key
@@ -1702,7 +1710,8 @@ git push origin v2.1.0 bench/v2.1 v3.0.0
   evidence-ledger schema, anti-bot fallback chain, citation export,
   systematic-review protocol, and PRISMA flow template.
 
-[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.10.0...HEAD
+[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.11.0-rc.1...HEAD
+[3.11.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0-rc.1
 [3.10.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0
 [3.10.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0-rc.1
 [3.9.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.9.0
