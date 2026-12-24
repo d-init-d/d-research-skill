@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.11.0-rc.2] - 2026-12-24
+
+- Freeze the existing maintainer-override schema for this release pair only. The repository owner requested waiving independent human review and live dogfood, conditional on separate agent review. No live benchmark completion or independent human approval is claimed.
+- Preserve exact CI, annotated verified tags, ancestry, artifact/checksum/provenance gates and all 27 local verification checks. No post-RC policy deviations.
+
 ## [3.11.0-rc.1] - 2026-12-23
 
 Release candidate for evaluation and independent review.
@@ -1710,7 +1715,8 @@ git push origin v2.1.0 bench/v2.1 v3.0.0
   evidence-ledger schema, anti-bot fallback chain, citation export,
   systematic-review protocol, and PRISMA flow template.
 
-[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.11.0-rc.1...HEAD
+[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.11.0-rc.2...HEAD
+[3.11.0-rc.2]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0-rc.2
 [3.11.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0-rc.1
 [3.10.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0
 [3.10.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0-rc.1

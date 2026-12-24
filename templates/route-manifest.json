@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "skill_name": "d-research",
   "repository_contract": {
-    "version": "3.11.0-rc.1",
+    "version": "3.11.0-rc.2",
     "contract_role": "frozen_candidate",
     "promotes_to": "3.11.0",
     "counts": {
@@ -51,7 +51,7 @@
       "references/config-reference.md"
     ],
     "readme_markers": [
-      "`references/` — 54 deep-dive guides",
+      "`references/` \u2014 54 deep-dive guides",
       "# 54 deep-dive guides",
       "37 columns",
       "65 small, self-contained files"
@@ -263,7 +263,7 @@
     ]
   },
   "stable_release_gate": {
-    "promotion_mode": "live_evidence",
+    "promotion_mode": "maintainer_override",
     "run_evidence": {
       "canonical_layout": true,
       "manifest_name": "run-result.json",
@@ -273,7 +273,7 @@
     },
     "promotion_manifest_path": "release-evidence/v{version}/promotion.json",
     "required_baseline_version": "3.4.2",
-    "required_candidate_version": "3.11.0-rc.1",
+    "required_candidate_version": "3.11.0-rc.2",
     "full_ci": {
       "workflow_path": ".github/workflows/lint-and-self-test.yml",
       "exact_candidate_sha": true,
