@@ -139,6 +139,7 @@ def test_vdr01_report_repeats_mismatched_ledger():
     Strict/final gate is not verified; emits specific citation misuse / mismatch error.
     """
     import report_render
+    from test_upgrade_grounding_contract import _sha256, _write_capture_workspace
 
     with tempfile.TemporaryDirectory() as td:
         ws = Path(td)
@@ -149,14 +150,21 @@ def test_vdr01_report_repeats_mismatched_ledger():
             "quote_or_anchor": "The package version is 3.4.1.",
             "source_url": "https://example.com/package.json",
             "confidence": "high",
+            "prov_activity_id": "act-1",
+            "content_hash": _sha256(b"The package version is 3.4.1."),
         }
         report_text = "# Report\n\nThe package version is 9.9.9. [ref:C001]\n"
-        (ws / "report.md").write_text(report_text, encoding="utf-8")
+        _write_capture_workspace(
+            ws, rows=[row], report_md=report_text,
+            captures=[("cap-1", "src-1", "act-1", row["source_url"],
+                       "evidence/C001.txt", b"The package version is 3.4.1.")],
+        )
 
         spans, errors = report_render.parse_report_spans(report_text, ws, [row], strict=True)
-        assert any("CITATION_MISUSE" in e for e in errors)
+        assert any("CITATION_MISUSE" in e and "claim C001" in e for e in errors)
         assert any(
-            b["support_status"] in {"contradicts", "insufficient", "refutes"}
+            b["claim_id"] == "C001" and b["integrity_status"] == "verified"
+            and b["support_status"] in {"contradicts", "insufficient", "refutes"}
             for s in spans
             for b in s.get("evidence_bindings", [])
         )
@@ -167,6 +175,15 @@ def test_vdr01_report_repeats_mismatched_ledger():
         assert sidecar["review_decision"]["status"] == "rejected"
         assert sidecar["review_decision"]["assurance_tier"] == "degraded"
         assert sidecar["review_decision"]["unsupported_claims_count"] > 0
+
+        # Keep a distinct missing-capture negative: it cannot masquerade as
+        # a semantic contradiction based on verified source bytes.
+        (ws / "capture-records.json").unlink()
+        (ws / "activity-log.json").unlink()
+        missing_spans, missing_errors = report_render.parse_report_spans(report_text, ws, [row], strict=True)
+        assert any("MISSING_CAPTURE_BINDING" in e and "C001" in e for e in missing_errors)
+        assert any(b["claim_id"] == "C001" and b["integrity_status"] == "missing"
+                   for span in missing_spans for b in span.get("evidence_bindings", []))
 
 
 def test_vdr06_locator_selector_not_literal_quote():

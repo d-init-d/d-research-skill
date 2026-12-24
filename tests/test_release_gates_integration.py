@@ -15,52 +15,31 @@ import research_plan
 
 
 def _setup_positive_workspace(ws: Path):
-    (ws / "evidence").mkdir(parents=True, exist_ok=True)
-    snap_content = "The package version is 3.4.1."
-    (ws / "evidence" / "C001.txt").write_text(snap_content, encoding="utf-8")
-    import hashlib
-    snap_hash = f"sha256:{hashlib.sha256(snap_content.encode('utf-8')).hexdigest()}"
+    # C01 requires actual capture bytes + activity/capture provenance, not just
+    # a ledger digest and same-named snapshot. The existing fixture helper
+    # writes canonical 37-column rows and synthetic TEMP capture records.
+    from test_upgrade_grounding_contract import _sha256, _write_capture_workspace
 
-    fields = [
-        "claim_id", "claim", "sub_question", "source_title", "source_url", "source_type",
-        "date_published", "date_accessed", "access_method", "evidence", "quote_or_anchor",
-        "contradiction", "confidence", "notes", "archive_url", "content_hash",
-        "snapshot_status", "verifiability", "verifiability_note"
-    ]
-    rows = [
-        {
+    content = b"The package version is 3.4.1."
+    url = "https://example.com/package.json"
+    _write_capture_workspace(
+        ws,
+        rows=[{
             "claim_id": "C001",
-            "claim": "The package version is 3.4.1.",
-            "sub_question": "What version?",
+            "claim": content.decode(),
             "source_title": "package.json",
-            "source_url": "https://example.com/package.json",
+            "source_url": url,
             "source_type": "code",
-            "date_published": "2026-07-28",
-            "date_accessed": "2026-09-04",
-            "access_method": "fetch",
-            "evidence": "The package version is 3.4.1.",
-            "quote_or_anchor": "The package version is 3.4.1.",
-            "contradiction": "none",
-            "confidence": "high",
-            "notes": "",
-            "archive_url": "",
-            "content_hash": snap_hash,
-            "snapshot_status": "intact",
-            "verifiability": "archive_snapshot",
-            "verifiability_note": "",
-        }
-    ]
-    with (ws / "evidence-ledger.csv").open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
-
-    report_text = "# Verified Report\n\nThe package version is 3.4.1. [ref:C001]\n"
-    (ws / "report.md").write_text(report_text, encoding="utf-8")
-
-    # Generate valid sidecar
-    spans, errors = report_render.parse_report_spans(report_text, ws, rows, strict=True)
-    report_render.generate_report_claims_sidecar(ws, ws / "report.md", rows, spans, strict=True, errors=errors)
+            "evidence": content.decode(),
+            "quote_or_anchor": content.decode(),
+            "content_hash": _sha256(content),
+            "prov_activity_id": "act-1",
+        }],
+        report_md="# Verified Report\n\nThe package version is 3.4.1. [ref:C001]\n",
+        captures=[("cap-1", "src-1", "act-1", url, "evidence/C001.txt", content)],
+    )
+    # No manually manufactured review sidecar: the real lint command under
+    # test must create it after verifying the capture binding.
 
 
 def test_d23_cli_release_gates_blocking():
@@ -145,9 +124,15 @@ def test_d24_cli_positive_end_to_end():
         assert sidecar["review_decision"]["assurance_tier"] == "strict_verified"
         assert sidecar["review_decision"]["uncovered_factual_spans_count"] == 0
         assert sidecar["review_decision"]["unsupported_claims_count"] == 0
+        bindings = json.loads((ws / "grounding-bindings.json").read_text())["bindings"]
+        assert len(bindings) == 1
+        assert bindings[0]["claim_id"] == "C001"
+        assert bindings[0]["capture_id"] == "cap-1"
+        assert bindings[0]["integrity_status"] == "verified"
+        assert bindings[0]["support_status"] == "supports"
 
 
-def test_vdr22_cli_final_and_runtime_archive():
+def test_vdr22_cli_final_and_runtime_archive(capsys):
     """VDR22: Execute VDR scenarios (positive VDR03 vs negative VDR01/07/18) through CLI gate.
 
     Verifies gate exit codes and dynamic provenance metadata in generated sidecar.
@@ -162,6 +147,7 @@ def test_vdr22_cli_final_and_runtime_archive():
         )
         rc_pos = report_render.cmd_lint(lint_args)
         assert rc_pos == 0
+        capsys.readouterr()
 
         # Check provenance metadata in sidecar
         sidecar = json.loads((ws / "report-claims.json").read_text(encoding="utf-8"))
@@ -170,15 +156,41 @@ def test_vdr22_cli_final_and_runtime_archive():
         assert "version" in gen
         assert "commit" in gen
 
+        # Successful lint creates receipt files; rejected lint intentionally
+        # leaves them intact. The actual release coverage consumer must reject
+        # their stale report digest without refreshing any receipt.
+        plan = {"schema_version": "2.0", "title": "Synthetic fixture", "tasks": [
+            {"id": "T1", "phase": "synthesis", "outputs": ["report.md"]}
+        ]}
+        plan_path = ws / "research-plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        ok, detail = research_plan._claim_coverage_complete(plan, plan_path)
+        assert ok, detail
+        receipts = {name: (ws / name).read_bytes()
+                    for name in ("report-claims.json", "grounding-bindings.json")}
+
         # 2. Negative VDR01 via CLI lint (version mismatch)
         (ws / "report.md").write_text("# Report\n\nThe package version is 9.9.9. [ref:C001]\n", encoding="utf-8")
         rc_neg_vdr01 = report_render.cmd_lint(lint_args)
         assert rc_neg_vdr01 != 0
+        diagnostic = capsys.readouterr().err
+        assert "CITATION_MISUSE" in diagnostic and "claim C001" in diagnostic
+        assert all((ws / name).read_bytes() == data for name, data in receipts.items())
+        ok, detail = research_plan._claim_coverage_complete(plan, plan_path)
+        assert not ok and "report_digest mismatch" in detail
+        assert all((ws / name).read_bytes() == data for name, data in receipts.items())
 
         # 3. Negative VDR07 via CLI lint (sign flip)
         (ws / "report.md").write_text("# Report\n\nThe package version is -3.4.1. [ref:C001]\n", encoding="utf-8")
         rc_neg_vdr07 = report_render.cmd_lint(lint_args)
         assert rc_neg_vdr07 != 0
+        diagnostic = capsys.readouterr().err
+        assert "REQUIRES_REVIEW" in diagnostic and "claim C001" in diagnostic
+        assert "requires_review_paraphrase" in diagnostic
+        assert all((ws / name).read_bytes() == data for name, data in receipts.items())
+        ok, detail = research_plan._claim_coverage_complete(plan, plan_path)
+        assert not ok and "report_digest mismatch" in detail
+        assert all((ws / name).read_bytes() == data for name, data in receipts.items())
 
         # 4. Negative VDR18 via CLI lint (false assertion inside generated block)
         gen_block_report = (
@@ -190,6 +202,12 @@ def test_vdr22_cli_final_and_runtime_archive():
         (ws / "report.md").write_text(gen_block_report, encoding="utf-8")
         rc_neg_vdr18 = report_render.cmd_lint(lint_args)
         assert rc_neg_vdr18 != 0
+        diagnostic = capsys.readouterr().err
+        assert "CITATION_MISUSE" in diagnostic and "claim C001" in diagnostic
+        assert all((ws / name).read_bytes() == data for name, data in receipts.items())
+        ok, detail = research_plan._claim_coverage_complete(plan, plan_path)
+        assert not ok and "report_digest mismatch" in detail
+        assert all((ws / name).read_bytes() == data for name, data in receipts.items())
 
 
 def test_vux02_d_research_docs_positive_workflow(monkeypatch):

@@ -552,6 +552,30 @@ establish a tamper-evident evidence chain; live execution origin still depends
 on the explicit independent-review attestation and must never be inferred from
 locally self-authored files alone.
 
+### v3.11.0 scoped maintainer override
+
+The exact new `3.11.0-rc.2` candidate may use the existing schema-1.1
+`maintainer_override` route for `3.11.0`, waiving only `independent_reviewer`
+and `live_dogfood` after explicit owner authorization. The request is conditional
+on independent agent review; it does not establish that review or live evaluation
+has occurred. All other gates remain, with the exact canonical outer route
+contract and all 27 required local verification checks enforced. The stable
+waiver query verifies the complete receipt and local verification, not merely
+policy presence. It never waives annotated/GitHub-verified tags, pinned baseline,
+ancestry, exact candidate/release CI, archive/checksum or provenance checks.
+The new candidate must be signed and frozen; no post-RC policy deviations are
+allowed. Historical signed RC1 must not be changed or relabeled.
+
+Record actual successful check commands only in the schema-1.0 local verification
+artifact, with the real candidate commit/tag object, runtime, generated time,
+exact required check IDs and summary. The schema-1.1 receipt binds that artifact
+hash and the real candidate tag object/commit, documents each distinct waiver
+risk, and records the actual owner authorization after verification. Obtain final
+owner confirmation of the exact candidate after checks; never backdate it or
+reuse another candidate's check record. No synthetic fixture is release evidence.
+The stable release may disclose waived live dogfood and absent independent human
+approval; neither fixture tests nor agent review is independent proof of origin.
+
 ## Manual Upgrade Workflow
 
 The harness does not run Claude, Devin, Cursor, or any other agent runtime.

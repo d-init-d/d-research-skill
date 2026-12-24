@@ -193,6 +193,11 @@ _MAINTAINER_OVERRIDE_RELEASES = {
         "policy_deviation_paths": (),
         "required_checks": _V340_REQUIRED_CHECKS + ("pytest", "acceptance", "browser_smoke"),
     },
+    "3.11.0": {
+        "candidate": "3.11.0-rc.2",
+        "policy_deviation_paths": (),
+        "required_checks": _V340_REQUIRED_CHECKS + ("pytest", "acceptance", "browser_smoke"),
+    },
 }
 
 # The active release line drives route-manifest fixtures and negative self-tests.
@@ -1315,10 +1320,115 @@ def check_release_tag(release_tag: str, root: Path = ROOT) -> list[str]:
     return errors
 
 
+# Exact new release-line policy only; historical waiver semantics are unchanged.
+_V311_OVERRIDE_GATE = {
+    'promotion_mode': 'maintainer_override',
+    'run_evidence': {
+        'canonical_layout': True,
+        'manifest_name': 'run-result.json',
+        'run_result_schema_version': '2.1',
+        'bind_raw_artifacts': True,
+        'recompute_scores': True,
+    },
+    'promotion_manifest_path': 'release-evidence/v{version}/promotion.json',
+    'required_baseline_version': '3.4.2',
+    'required_candidate_version': '3.11.0-rc.2',
+    'full_ci': {
+        'workflow_path': '.github/workflows/lint-and-self-test.yml',
+        'exact_candidate_sha': True,
+        'exact_release_sha': True,
+        'required_conclusion': 'success',
+    },
+    'baseline_tag': {
+        'annotated': True,
+        'github_verified': True,
+        'bind_tag_object_sha': True,
+        'expected_tag_object_sha': 'b95ce7c9f5ecad238a3ffcc0b410b48807cf70a4',
+        'verification_mode': 'github_verified_tag_object_sha',
+    },
+    'candidate_tag': {
+        'annotated': True,
+        'github_verified': True,
+        'bind_tag_object_sha': True,
+        'verification_mode': 'github_verified_tag_object_sha',
+    },
+    'release_tag': {
+        'annotated': True,
+        'github_verified': True,
+        'bind_tag_object_sha': True,
+        'verification_mode': 'github_verified_tag_object_sha',
+    },
+    'maintainer_override': {
+        'schema_version': '1.1',
+        'authorization_timing': 'post_candidate_owner_direction',
+        'policy_deviation_paths': [],
+        'manifest_path': 'release-evidence/v{version}/maintainer-override.json',
+        'allowed_release_version': '3.11.0',
+        'required_decision': 'approved_with_waivers',
+        'required_repository': 'd-init-d/d-research-skill',
+        'required_maintainer_login': 'd-init-d',
+        'required_waivers': ['independent_reviewer', 'live_dogfood'],
+        'required_checks': ['npm_ci', 'node_self_test', 'python_self_test', 'runtime_self_test', 'artifact_self_test', 'artifact_build', 'package_check_after_bytecode', 'npm_pack_dry_run', 'ruff', 'compileall', 'node_syntax', 'internal_refs', 'decision_tree', 'docs_examples', 'contract', 'contract_self_test', 'bench_strict', 'quality_triple', 'promotion_anti_spoof', 'actionlint', 'git_diff_check', 'npm_audit', 'quick_validate', 'capability_superset', 'pytest', 'acceptance', 'browser_smoke'],
+        'bind_candidate_commit': True,
+        'bind_candidate_tag_object_sha': True,
+        'require_annotated_tags': True,
+        'require_exact_sha_ci': True,
+        'non_waivable': {
+            'annotated_candidate_tag': True,
+            'annotated_release_tag': True,
+            'candidate_tag_object_binding': True,
+            'candidate_ancestry': True,
+            'github_verified_candidate_tag': True,
+            'github_verified_release_tag': True,
+            'policy_deviation_hash_binding': True,
+            'exact_release_sha_ci': True,
+            'source_archive': True,
+            'sha256_manifest': True,
+            'provenance_attestation': True,
+        },
+    },
+    'reviewer_attestation': {
+        'type': 'github_verified_pull_request_review',
+        'repository': 'd-init-d/d-research-skill',
+        'bind_exact_release_sha': True,
+        'bind_promotion_sha256': True,
+        'trusted_associations': ['OWNER', 'MEMBER', 'COLLABORATOR'],
+    },
+    'tiers': {
+        'tier1': {
+            'bench_path': 'examples/evals/dogfood-bench.json',
+            'expected_tier': 'regression',
+            'pass_threshold': 0.7,
+        },
+        'tier2': {
+            'bench_path': 'examples/evals/frontier-bench.json',
+            'expected_tier': 'frontier',
+            'pass_threshold': None,
+        },
+    },
+}
+
+
+def _check_v311_override_gate(gate: dict, package_version: str) -> list[str]:
+    if package_version not in {"3.11.0", "3.11.0-rc.2"}:
+        return ["v3.11.0 override is outside the frozen version pair"]
+    errors = []
+    # Type-sensitive equality: e.g. 1 may not substitute for True.
+    for key in sorted(set(gate) | set(_V311_OVERRIDE_GATE)):
+        if key not in gate or key not in _V311_OVERRIDE_GATE or json.dumps(
+            gate[key], sort_keys=True
+        ) != json.dumps(_V311_OVERRIDE_GATE[key], sort_keys=True):
+            errors.append(f"v3.11.0 override gate {key} must match the frozen canonical contract")
+    return errors
+
+
 def check_release_waiver(
     waiver: str,
     release_tag: str,
     root: Path = ROOT,
+    *,
+    expected_candidate_commit: str | None = None,
+    expected_candidate_tag_object: str | None = None,
 ) -> list[str]:
     """Require one version-scoped owner waiver for the current RC or stable tag."""
 
@@ -1331,6 +1441,21 @@ def check_release_waiver(
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         return [f"cannot validate release waiver: {exc}"]
     gate = manifest.get("stable_release_gate")
+    if release_tag in {"v3.11.0", "v3.11.0-rc.2"}:
+        if not isinstance(gate, dict):
+            return ["v3.11.0 override requires stable_release_gate"]
+        policy_errors = _check_v311_override_gate(gate, release_tag[1:])
+        if waiver not in _MAINTAINER_OVERRIDE_WAIVERS or release_tag != "v3.11.0":
+            policy_errors.append("v3.11.0 override permits only independent_reviewer and live_dogfood for stable")
+        if policy_errors:
+            return policy_errors
+        # No policy-only bypass: require the complete schema-1.1 receipt and
+        # all 27 exact local-check records before acknowledging either waiver.
+        return check_stable_release_evidence(
+            root,
+            expected_candidate_commit=expected_candidate_commit,
+            expected_candidate_tag_object=expected_candidate_tag_object,
+        )
     if not isinstance(gate, dict) or gate.get("promotion_mode") != "maintainer_override":
         return ["release waiver requires promotion_mode='maintainer_override'"]
     contract = gate.get("maintainer_override")
@@ -1792,12 +1917,22 @@ def check_stable_release_evidence(
     route_manifest_path = root / "templates" / "route-manifest.json"
     if not route_manifest_path.is_file():
         return ["stable release gate requires templates/route-manifest.json"]
-    route_manifest = _load_json(route_manifest_path)
+    if package_version == "3.11.0":
+        try:
+            route_manifest = _load_strict_json(route_manifest_path, "v3.11.0 route manifest")
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            return [f"v3.11.0 route manifest is unreadable: {exc}"]
+    else:
+        route_manifest = _load_json(route_manifest_path)
     gate = route_manifest.get("stable_release_gate")
     if not isinstance(gate, dict):
         return ["route-manifest missing stable_release_gate contract"]
 
     promotion_mode = gate.get("promotion_mode", "live_evidence")
+    if package_version == "3.11.0":
+        policy_errors = _check_v311_override_gate(gate, package_version)
+        if policy_errors:
+            return policy_errors
     if promotion_mode == "maintainer_override":
         return _check_maintainer_override(
             root,
@@ -2754,6 +2889,8 @@ def check_repository_contract(root: Path = ROOT) -> list[str]:
     if not isinstance(stable_gate, dict):
         errors.append("route-manifest missing stable_release_gate")
     else:
+        if package_version in {"3.11.0", "3.11.0-rc.2"}:
+            errors.extend(_check_v311_override_gate(stable_gate, package_version))
         if contract.get("version") != stable_gate.get("required_candidate_version"):
             errors.append("repository_contract.version must match the frozen candidate version")
         override_contract = stable_gate.get("maintainer_override")
@@ -5026,6 +5163,8 @@ def main(argv: list[str] | None = None) -> int:
         waiver_errors = check_release_waiver(
             args.require_release_waiver,
             args.release_tag,
+            expected_candidate_commit=args.candidate_commit,
+            expected_candidate_tag_object=args.candidate_tag_object,
         )
         if waiver_errors:
             print("check_contract release waiver FAILED:", file=sys.stderr)
