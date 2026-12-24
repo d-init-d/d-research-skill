@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.11.0-rc.2] - 2026-12-24
+
+Narrow reviewer-only promotion policy; signed RC1 remains unchanged.
+
+- Keep all 128 actual live runs, raw hashes, canonical score recomputation,
+  signed-tag/ancestry binding, exact-SHA CI, archives and attestations mandatory.
+- Permit only the owner-directed independent-human-review waiver for this RC2
+  to v3.11.0, with a strict schema-1.3 receipt and hash-bound agent review report.
+- Record that GitHub approval is absent and live origin is not independently
+  attested; local checks and agent review are not a substitute for actual runs.
+
 ## [3.11.0-rc.1] - 2026-12-23
 
 Release candidate for evaluation and independent review.
@@ -1710,7 +1721,8 @@ git push origin v2.1.0 bench/v2.1 v3.0.0
   evidence-ledger schema, anti-bot fallback chain, citation export,
   systematic-review protocol, and PRISMA flow template.
 
-[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.11.0-rc.1...HEAD
+[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.11.0-rc.2...HEAD
+[3.11.0-rc.2]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0-rc.2
 [3.11.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0-rc.1
 [3.10.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0
 [3.10.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0-rc.1

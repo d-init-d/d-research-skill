@@ -1,6 +1,6 @@
 # D Research
 
-> **v3.11.0-rc.1** · Release candidate. Use the supplied archives and verify SHA-256. GitHub download examples below refer to the earlier public stable version.
+> **v3.11.0-rc.2** · Release candidate. Use the supplied archives and verify SHA-256. GitHub download examples below refer to the earlier public stable version.
 
 **Production-grade research skill for AI agents: search, browser automation, APIs, archives, extraction, evidence ledgers, and reproducible evals.**
 

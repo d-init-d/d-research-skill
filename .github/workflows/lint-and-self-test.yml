@@ -91,6 +91,9 @@ jobs:
           python release-evidence/v3.4.0/baseline/capability_baseline.py \
             check --baseline release-evidence/v3.4.0/baseline/capability-baseline.json
 
+      - name: Run reviewer-only promotion regressions
+        run: python -B tests/test_reviewer_only_waiver.py
+
   optional-python-backends:
     name: real optional backends (ubuntu / py${{ matrix.python-version }})
     runs-on: ubuntu-latest

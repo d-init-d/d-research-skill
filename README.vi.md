@@ -1,6 +1,6 @@
 # D Research (Tiếng Việt)
 
-> **v3.11.0-rc.1** · Bản ứng viên phát hành. Dùng gói đi kèm và xác minh SHA-256. Hướng dẫn tải từ GitHub bên dưới dành cho bản ổn định trước đó.
+> **v3.11.0-rc.2** · Bản ứng viên phát hành. Dùng gói đi kèm và xác minh SHA-256. Hướng dẫn tải từ GitHub bên dưới dành cho bản ổn định trước đó.
 
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
 [![Release](https://img.shields.io/github/v/release/d-init-d/d-research-skill?sort=semver)](https://github.com/d-init-d/d-research-skill/releases)

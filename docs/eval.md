@@ -552,6 +552,54 @@ establish a tamper-evident evidence chain; live execution origin still depends
 on the explicit independent-review attestation and must never be inferred from
 locally self-authored files alone.
 
+### Exact RC2 reviewer-only exception
+
+Only `3.11.0-rc.2` to `3.11.0` may use the owner-authorized
+`reviewer_only_waiver` policy. `promotion_mode` remains `live_evidence`.
+Promotion schema 1.3 replaces `reviewer_signoff_path` with
+`reviewer_waiver_path`, fixed to
+`release-evidence/v3.11.0/reviewer-waiver.json`. Other releases retain schema 1.2
+and the normal independent GitHub review. Historical overrides are unchanged.
+
+The strict receipt identifies repository owner `d-init-d`, the exact RC2 tag,
+tag object and candidate commit, the promotion SHA-256, authorization/review
+times, the sole waiver `independent_reviewer`, explicit risk acceptance and a
+hash-bound `release-evidence/v3.11.0/agent-review.json`. It must say human review
+was waived, no GitHub review was provided, and live origin was not independently
+attested. It must not invent a reviewer, PR, approval or origin certification.
+The agent report documents artifact/score review, not human-independent origin.
+The exact JSON report keys are `schema_version` (1.3), `disposition`
+(`accepted_for_promotion`), `reviewer` (actual `agent` and `session_id` recorded
+from the review, not a guessed model identity), `release_version`,
+`candidate_version`, `candidate_tag`, `candidate_skill_commit`,
+`candidate_tag_object_sha`, `promotion_manifest_sha256`, `reviewed_at`,
+`review_scope`, `unresolved_blocking_findings`, and `assurance`. The candidate
+and promotion values must match the receipt and live promotion; `reviewed_at`
+must equal the receipt timestamp. `review_scope` contains only
+`raw_artifacts_reviewed: true` and `score_recomputation_reviewed: true`;
+`unresolved_blocking_findings` must be an empty array. The exact assurance object
+matches the receipt: `independent_human_review: waived_by_repository_owner`,
+`github_review: not_provided`, `live_run_origin: not_independently_attested`,
+`agent_review: artifact_and_score_review_only`. Rejected, malformed, missing,
+or merely hash-rebound prose reports cannot authorize promotion. Actual reviewer
+identity and conclusions must be recorded truthfully; local JSON alone does not
+cryptographically authenticate them. Authorization must occur no later than
+promotion generation, and review strictly afterward. Reason and risk acceptance
+must each contain at least 60 characters and 10 distinct words, a placeholder
+floor rather than a semantic proof. The outer gate must exactly preserve all
+frozen RC2 values, including canonical CI, tag verification, run layout, pinned
+baseline tag object, benchmark paths and thresholds.
+
+All 128 actual live runs across both tiers and sides, raw artifacts, canonical
+scores, thresholds, exact runtime/evaluator/RC2 provenance, signed tag objects,
+ancestry, exact-SHA CI, archive/checksum and provenance attestation gates remain
+mandatory. `--require-release-waiver independent_reviewer` validates the full
+stable evidence and receipt, not policy alone. `live_dogfood`, tag verification
+and CI cannot be waived here. RC1 runs must not be relabeled as RC2; actual
+execution/evaluation must match the frozen RC2 commit. Post-RC allowed paths
+are unchanged. No real promotion receipt or live evidence is supplied by the
+synthetic tests.
+
 ## Manual Upgrade Workflow
 
 The harness does not run Claude, Devin, Cursor, or any other agent runtime.

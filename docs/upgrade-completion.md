@@ -1,6 +1,6 @@
 # Search and browser candidate contract
 
-Release candidate 3.11.0-rc.1. The earlier release record below is historical. Publication and upstream verification remain pending.
+Release candidate 3.11.0-rc.2 is prepared for review with the exact owner-authorized human-review-only waiver. The signed RC1 and earlier release records remain historical and unchanged. Fresh RC2 live dogfood, exact CI, signing, publication and upstream verification remain pending.
 
 Version `3.10.0-rc.1` is a prerelease candidate for evaluation before stable promotion.
 Published release assets are bound to its immutable tag; this does not establish

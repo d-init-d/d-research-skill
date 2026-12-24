@@ -1,6 +1,6 @@
 {
   "name": "d-research-skill-tools",
-  "version": "3.11.0-rc.1",
+  "version": "3.11.0-rc.2",
   "description": "Browser-first deep research, data collection, and academic research skill for AI agents.",
   "type": "module",
   "license": "CC-BY-NC-4.0",
@@ -170,8 +170,8 @@
   "dResearchPackageManifest": {
     "schema_version": 1,
     "algorithm": "sha256",
-    "file_count": 263,
-    "paths_sha256": "sha256:95dca0132b843c3900ba390198f054f0f4102df9df2465a653d6532e73ba7ba4"
+    "file_count": 264,
+    "paths_sha256": "sha256:8683d6ff645e88ee0a660d25232a3432e2bcb5832e6cd93930c9f67320f47823"
   },
   "dependencies": {
     "playwright": "1.61.1"

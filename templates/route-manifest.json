@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "skill_name": "d-research",
   "repository_contract": {
-    "version": "3.11.0-rc.1",
+    "version": "3.11.0-rc.2",
     "contract_role": "frozen_candidate",
     "promotes_to": "3.11.0",
     "counts": {
@@ -51,7 +51,7 @@
       "references/config-reference.md"
     ],
     "readme_markers": [
-      "`references/` — 54 deep-dive guides",
+      "`references/` \u2014 54 deep-dive guides",
       "# 54 deep-dive guides",
       "37 columns",
       "65 small, self-contained files"
@@ -273,7 +273,7 @@
     },
     "promotion_manifest_path": "release-evidence/v{version}/promotion.json",
     "required_baseline_version": "3.4.2",
-    "required_candidate_version": "3.11.0-rc.1",
+    "required_candidate_version": "3.11.0-rc.2",
     "full_ci": {
       "workflow_path": ".github/workflows/lint-and-self-test.yml",
       "exact_candidate_sha": true,
@@ -299,66 +299,6 @@
       "bind_tag_object_sha": true,
       "verification_mode": "github_verified_tag_object_sha"
     },
-    "maintainer_override": {
-      "schema_version": "1.1",
-      "authorization_timing": "post_candidate_owner_direction",
-      "policy_deviation_paths": [],
-      "manifest_path": "release-evidence/v{version}/maintainer-override.json",
-      "allowed_release_version": "3.11.0",
-      "required_decision": "approved_with_waivers",
-      "required_repository": "d-init-d/d-research-skill",
-      "required_maintainer_login": "d-init-d",
-      "required_waivers": [
-        "independent_reviewer",
-        "live_dogfood"
-      ],
-      "required_checks": [
-        "npm_ci",
-        "node_self_test",
-        "python_self_test",
-        "runtime_self_test",
-        "artifact_self_test",
-        "artifact_build",
-        "package_check_after_bytecode",
-        "npm_pack_dry_run",
-        "ruff",
-        "compileall",
-        "node_syntax",
-        "internal_refs",
-        "decision_tree",
-        "docs_examples",
-        "contract",
-        "contract_self_test",
-        "bench_strict",
-        "quality_triple",
-        "promotion_anti_spoof",
-        "actionlint",
-        "git_diff_check",
-        "npm_audit",
-        "quick_validate",
-        "capability_superset",
-        "pytest",
-        "acceptance",
-        "browser_smoke"
-      ],
-      "bind_candidate_commit": true,
-      "bind_candidate_tag_object_sha": true,
-      "require_annotated_tags": true,
-      "require_exact_sha_ci": true,
-      "non_waivable": {
-        "annotated_candidate_tag": true,
-        "annotated_release_tag": true,
-        "candidate_tag_object_binding": true,
-        "candidate_ancestry": true,
-        "github_verified_candidate_tag": true,
-        "github_verified_release_tag": true,
-        "policy_deviation_hash_binding": true,
-        "exact_release_sha_ci": true,
-        "source_archive": true,
-        "sha256_manifest": true,
-        "provenance_attestation": true
-      }
-    },
     "reviewer_attestation": {
       "type": "github_verified_pull_request_review",
       "repository": "d-init-d/d-research-skill",
@@ -381,6 +321,39 @@
         "expected_tier": "frontier",
         "pass_threshold": null
       }
+    },
+    "reviewer_only_waiver": {
+      "schema_version": "1.3",
+      "allowed_candidate_version": "3.11.0-rc.2",
+      "allowed_release_version": "3.11.0",
+      "authorization_timing": "pre_candidate_owner_direction",
+      "required_repository": "d-init-d/d-research-skill",
+      "required_maintainer_login": "d-init-d",
+      "required_waivers": [
+        "independent_reviewer"
+      ],
+      "required_decision": "approved_with_reviewer_waiver",
+      "manifest_path": "release-evidence/v3.11.0/reviewer-waiver.json",
+      "agent_review_path": "release-evidence/v3.11.0/agent-review.json",
+      "non_waivable": {
+        "complete_live_dogfood": true,
+        "raw_artifact_hashes": true,
+        "score_recomputation": true,
+        "frozen_thresholds": true,
+        "runtime_and_evaluator_binding": true,
+        "annotated_candidate_tag": true,
+        "annotated_release_tag": true,
+        "candidate_tag_object_binding": true,
+        "candidate_ancestry": true,
+        "github_verified_candidate_tag": true,
+        "github_verified_release_tag": true,
+        "exact_candidate_sha_ci": true,
+        "exact_release_sha_ci": true,
+        "source_archive": true,
+        "sha256_manifest": true,
+        "provenance_attestation": true
+      },
+      "owner_decision": "waive_independent_human_github_reviewer_only"
     }
   },
   "investigation_contract": {

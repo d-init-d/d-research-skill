@@ -330,7 +330,7 @@ jobs:
           if python scripts/check_contract.py \
             --release-tag "$RELEASE_TAG" \
             --require-release-waiver independent_reviewer; then
-            echo "Independent review explicitly waived by frozen RC policy"
+            echo "Independent human GitHub review waived by validated version-scoped owner policy; this is not a GitHub APPROVED review"
             exit 0
           fi
           release_commit="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"

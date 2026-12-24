@@ -1315,10 +1315,268 @@ def check_release_tag(release_tag: str, root: Path = ROOT) -> list[str]:
     return errors
 
 
+# Narrow policy for a newly frozen RC; never extends historical owner overrides.
+_REVIEWER_ONLY_CANDIDATE = "3.11.0-rc.2"
+_REVIEWER_ONLY_RELEASE = "3.11.0"
+_REVIEWER_ONLY_POLICY = {
+    "schema_version": "1.3",
+    "allowed_candidate_version": _REVIEWER_ONLY_CANDIDATE,
+    "allowed_release_version": _REVIEWER_ONLY_RELEASE,
+    "authorization_timing": "pre_candidate_owner_direction",
+    "required_repository": "d-init-d/d-research-skill",
+    "required_maintainer_login": "d-init-d",
+    "required_waivers": ["independent_reviewer"],
+    "required_decision": "approved_with_reviewer_waiver",
+    "manifest_path": "release-evidence/v3.11.0/reviewer-waiver.json",
+    "agent_review_path": "release-evidence/v3.11.0/agent-review.json",
+    "owner_decision": "waive_independent_human_github_reviewer_only",
+    "non_waivable": {
+        "complete_live_dogfood": True,
+        "raw_artifact_hashes": True,
+        "score_recomputation": True,
+        "frozen_thresholds": True,
+        "runtime_and_evaluator_binding": True,
+        "annotated_candidate_tag": True,
+        "annotated_release_tag": True,
+        "candidate_tag_object_binding": True,
+        "candidate_ancestry": True,
+        "github_verified_candidate_tag": True,
+        "github_verified_release_tag": True,
+        "exact_candidate_sha_ci": True,
+        "exact_release_sha_ci": True,
+        "source_archive": True,
+        "sha256_manifest": True,
+        "provenance_attestation": True,
+    },
+}
+_REVIEWER_ONLY_OUTER_GATE = {
+    'promotion_mode': 'live_evidence',
+    'run_evidence': {
+        'canonical_layout': True,
+        'manifest_name': 'run-result.json',
+        'run_result_schema_version': '2.1',
+        'bind_raw_artifacts': True,
+        'recompute_scores': True,
+    },
+    'promotion_manifest_path': 'release-evidence/v{version}/promotion.json',
+    'required_baseline_version': '3.4.2',
+    'required_candidate_version': '3.11.0-rc.2',
+    'full_ci': {
+        'workflow_path': '.github/workflows/lint-and-self-test.yml',
+        'exact_candidate_sha': True,
+        'exact_release_sha': True,
+        'required_conclusion': 'success',
+    },
+    'baseline_tag': {
+        'annotated': True,
+        'github_verified': True,
+        'bind_tag_object_sha': True,
+        'expected_tag_object_sha': 'b95ce7c9f5ecad238a3ffcc0b410b48807cf70a4',
+        'verification_mode': 'github_verified_tag_object_sha',
+    },
+    'candidate_tag': {
+        'annotated': True,
+        'github_verified': True,
+        'bind_tag_object_sha': True,
+        'verification_mode': 'github_verified_tag_object_sha',
+    },
+    'release_tag': {
+        'annotated': True,
+        'github_verified': True,
+        'bind_tag_object_sha': True,
+        'verification_mode': 'github_verified_tag_object_sha',
+    },
+    'reviewer_attestation': {
+        'type': 'github_verified_pull_request_review',
+        'repository': 'd-init-d/d-research-skill',
+        'bind_exact_release_sha': True,
+        'bind_promotion_sha256': True,
+        'trusted_associations': ['OWNER', 'MEMBER', 'COLLABORATOR'],
+    },
+    'tiers': {
+        'tier1': {
+            'bench_path': 'examples/evals/dogfood-bench.json',
+            'expected_tier': 'regression',
+            'pass_threshold': 0.7,
+        },
+        'tier2': {
+            'bench_path': 'examples/evals/frontier-bench.json',
+            'expected_tier': 'frontier',
+            'pass_threshold': None,
+        },
+    },
+}
+_REVIEWER_ONLY_ASSURANCE = {
+    "independent_human_review": "waived_by_repository_owner",
+    "github_review": "not_provided",
+    "live_run_origin": "not_independently_attested",
+    "agent_review": "artifact_and_score_review_only",
+}
+
+
+def _check_reviewer_only_policy(gate: dict, package_version: str) -> list[str]:
+    """Validate only the exact RC2/release policy, not an evidence waiver."""
+    errors: list[str] = []
+    if gate.get("promotion_mode") != "live_evidence":
+        errors.append("reviewer-only waiver requires promotion_mode='live_evidence'")
+    if package_version not in {_REVIEWER_ONLY_CANDIDATE, _REVIEWER_ONLY_RELEASE}:
+        errors.append("reviewer-only waiver is outside the authorized RC2/stable version pair")
+    if gate.get("required_candidate_version") != _REVIEWER_ONLY_CANDIDATE:
+        errors.append("reviewer-only waiver requires candidate 3.11.0-rc.2")
+    if "maintainer_override" in gate:
+        errors.append("reviewer-only waiver must not coexist with maintainer_override")
+    # JSON comparison preserves boolean-vs-number types and rejects extra keys.
+    if json.dumps(gate.get("reviewer_only_waiver"), sort_keys=True) != json.dumps(
+        _REVIEWER_ONLY_POLICY, sort_keys=True
+    ):
+        errors.append("reviewer-only waiver policy must exactly match the version-scoped contract")
+    actual_outer = {key: value for key, value in gate.items() if key != "reviewer_only_waiver"}
+    for key in sorted(set(actual_outer) | set(_REVIEWER_ONLY_OUTER_GATE)):
+        if key not in actual_outer or key not in _REVIEWER_ONLY_OUTER_GATE or json.dumps(
+            actual_outer[key], sort_keys=True
+        ) != json.dumps(_REVIEWER_ONLY_OUTER_GATE[key], sort_keys=True):
+            errors.append(f"reviewer-only waiver outer gate {key} must match the frozen RC2 contract")
+    return errors
+
+
+def _reviewer_only_substantive_text(value: object) -> bool:
+    # A minimum text floor rejects placeholders; it is not a truth/semantic attestation.
+    return (isinstance(value, str) and len(value.strip()) >= 60
+            and len(set(re.findall(r"[\w]+", value.casefold()))) >= 10)
+
+
+def _check_reviewer_only_agent_report(
+    report_path: Path, promotion: dict, receipt: dict,
+) -> list[str]:
+    try:
+        report = _load_strict_json(report_path, "reviewer-only agent review report")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        return [f"reviewer-only agent review report is unreadable: {exc}"]
+    errors: list[str] = []
+    expected = {
+        "schema_version": "1.3",
+        "disposition": "accepted_for_promotion",
+        "release_version": _REVIEWER_ONLY_RELEASE,
+        "candidate_version": _REVIEWER_ONLY_CANDIDATE,
+        "candidate_tag": f"v{_REVIEWER_ONLY_CANDIDATE}",
+        "candidate_skill_commit": promotion.get("candidate_skill_commit"),
+        "candidate_tag_object_sha": promotion.get("candidate_tag_object_sha"),
+        "promotion_manifest_sha256": receipt.get("promotion_manifest_sha256"),
+        "reviewed_at": receipt.get("reviewed_at"),
+        "review_scope": {"raw_artifacts_reviewed": True, "score_recomputation_reviewed": True},
+        "unresolved_blocking_findings": [],
+        "assurance": _REVIEWER_ONLY_ASSURANCE,
+    }
+    if set(report) != set(expected) | {"reviewer"}:
+        errors.append("reviewer-only agent review report keys must match the exact schema-1.3 contract")
+    for key, value in expected.items():
+        if key not in report or json.dumps(report[key], sort_keys=True) != json.dumps(value, sort_keys=True):
+            errors.append(f"reviewer-only agent review report {key} mismatch")
+    reviewer = report.get("reviewer")
+    if not isinstance(reviewer, dict) or set(reviewer) != {"agent", "session_id"}:
+        errors.append("reviewer-only agent review report requires recorded agent and session identity")
+    else:
+        for key in ("agent", "session_id"):
+            value = reviewer[key]
+            if (not isinstance(value, str) or len(value.strip()) < 3
+                    or value != value.strip() or value.casefold() in {"unknown", "none", "n/a", "tbd"}):
+                errors.append(f"reviewer-only agent review report {key} must identify the actual review session")
+    return errors
+
+
+def _check_reviewer_only_receipt(
+    root: Path,
+    promotion: dict,
+    promotion_path: Path,
+) -> list[str]:
+    """Bind the owner's explicit human-review waiver, never fake a GitHub review.
+
+    The caller has already performed the unchanged full live-evidence checks.
+    Local artifact hashes do not independently establish live execution origin.
+    """
+    errors: list[str] = []
+    expected_path = _REVIEWER_ONLY_POLICY["manifest_path"]
+    if promotion.get("reviewer_waiver_path") != expected_path:
+        return ["reviewer-only waiver receipt must use its exact canonical path"]
+    path = _resolve_repo_file(
+        root, expected_path, "reviewer-only waiver receipt", errors,
+        contained_by=promotion_path.parent,
+    )
+    if path is None:
+        return errors
+    try:
+        receipt = _load_strict_json(path, "reviewer-only waiver receipt")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        return [f"reviewer-only waiver receipt is unreadable: {exc}"]
+    required = {
+        "schema_version", "release_version", "candidate_version",
+        "candidate_skill_commit", "candidate_tag", "candidate_tag_object_sha",
+        "repository", "decision", "maintainer", "authorized_at", "reviewed_at",
+        "waivers", "promotion_manifest_sha256", "agent_review", "assurance",
+        "reason", "risk_acceptance",
+    }
+    if set(receipt) != required:
+        errors.append("reviewer-only waiver receipt keys must match the exact schema-1.3 contract")
+    for key, expected in {
+        "schema_version": "1.3",
+        "release_version": _REVIEWER_ONLY_RELEASE,
+        "candidate_version": _REVIEWER_ONLY_CANDIDATE,
+        "candidate_tag": f"v{_REVIEWER_ONLY_CANDIDATE}",
+        "repository": _REVIEWER_ONLY_POLICY["required_repository"],
+        "decision": _REVIEWER_ONLY_POLICY["required_decision"],
+        "maintainer": {"login": "d-init-d", "role": "repository_owner"},
+        "waivers": ["independent_reviewer"],
+        "assurance": _REVIEWER_ONLY_ASSURANCE,
+    }.items():
+        if receipt.get(key) != expected:
+            errors.append(f"reviewer-only waiver receipt {key} mismatch")
+    for key in ("candidate_skill_commit", "candidate_tag_object_sha"):
+        value = receipt.get(key)
+        if not isinstance(value, str) or not _FULL_COMMIT_RE.fullmatch(value):
+            errors.append(f"reviewer-only waiver receipt {key} must be a full lowercase SHA")
+        elif value != promotion.get(key):
+            errors.append(f"reviewer-only waiver receipt {key} does not bind the promotion")
+    if receipt.get("promotion_manifest_sha256") != _sha256_path(promotion_path):
+        errors.append("reviewer-only waiver receipt promotion_manifest_sha256 mismatch")
+    authorized = _parse_rfc3339(receipt.get("authorized_at"))
+    reviewed = _parse_rfc3339(receipt.get("reviewed_at"))
+    generated = _parse_rfc3339(promotion.get("generated_at"))
+    if authorized is None or reviewed is None:
+        errors.append("reviewer-only waiver receipt timestamps must be timezone-aware RFC3339")
+    elif generated is None or not authorized <= generated < reviewed:
+        errors.append("reviewer-only waiver receipt has invalid authorization/review chronology")
+    for key in ("reason", "risk_acceptance"):
+        if not _reviewer_only_substantive_text(receipt.get(key)):
+            errors.append(f"reviewer-only waiver receipt {key} must substantively document the authorization and residual risk")
+    report = receipt.get("agent_review")
+    if not isinstance(report, dict) or set(report) != {"path", "sha256"}:
+        errors.append("reviewer-only waiver receipt agent_review must contain path and sha256")
+    elif report.get("path") != _REVIEWER_ONLY_POLICY["agent_review_path"]:
+        errors.append("reviewer-only waiver receipt agent review must use the canonical report path")
+    else:
+        report_path = _resolve_repo_file(
+            root, report["path"], "reviewer-only agent review report", errors,
+            contained_by=promotion_path.parent,
+        )
+        if report_path is not None:
+            try:
+                if report.get("sha256") != _sha256_path(report_path):
+                    errors.append("reviewer-only agent review report sha256 mismatch")
+            except OSError as exc:
+                errors.append(f"reviewer-only agent review report is unreadable: {exc}")
+            errors.extend(_check_reviewer_only_agent_report(report_path, promotion, receipt))
+    return errors
+
+
 def check_release_waiver(
     waiver: str,
     release_tag: str,
     root: Path = ROOT,
+    *,
+    expected_candidate_commit: str | None = None,
+    expected_baseline_commit: str | None = None,
+    expected_candidate_tag_object: str | None = None,
+    expected_baseline_tag_object: str | None = None,
 ) -> list[str]:
     """Require one version-scoped owner waiver for the current RC or stable tag."""
 
@@ -1331,6 +1589,21 @@ def check_release_waiver(
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         return [f"cannot validate release waiver: {exc}"]
     gate = manifest.get("stable_release_gate")
+    if isinstance(gate, dict) and "reviewer_only_waiver" in gate:
+        policy_errors = _check_reviewer_only_policy(gate, release_tag[1:])
+        if release_tag != f"v{_REVIEWER_ONLY_RELEASE}" or waiver != "independent_reviewer":
+            policy_errors.append("reviewer-only waiver permits only independent_reviewer for v3.11.0")
+        if policy_errors:
+            return policy_errors
+        # The query is not a policy-only shortcut: verify every actual live run,
+        # recomputed score and bound receipt before skipping the human-review step.
+        return check_stable_release_evidence(
+            root,
+            expected_candidate_commit=expected_candidate_commit,
+            expected_baseline_commit=expected_baseline_commit,
+            expected_candidate_tag_object=expected_candidate_tag_object,
+            expected_baseline_tag_object=expected_baseline_tag_object,
+        )
     if not isinstance(gate, dict) or gate.get("promotion_mode") != "maintainer_override":
         return ["release waiver requires promotion_mode='maintainer_override'"]
     contract = gate.get("maintainer_override")
@@ -1792,12 +2065,20 @@ def check_stable_release_evidence(
     route_manifest_path = root / "templates" / "route-manifest.json"
     if not route_manifest_path.is_file():
         return ["stable release gate requires templates/route-manifest.json"]
-    route_manifest = _load_json(route_manifest_path)
+    try:
+        route_manifest = _load_strict_json(route_manifest_path, "stable route manifest")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        return [f"stable route manifest is unreadable: {exc}"]
     gate = route_manifest.get("stable_release_gate")
     if not isinstance(gate, dict):
         return ["route-manifest missing stable_release_gate contract"]
 
     promotion_mode = gate.get("promotion_mode", "live_evidence")
+    reviewer_only = "reviewer_only_waiver" in gate
+    if reviewer_only:
+        policy_errors = _check_reviewer_only_policy(gate, package_version)
+        if policy_errors:
+            return policy_errors
     if promotion_mode == "maintainer_override":
         return _check_maintainer_override(
             root,
@@ -1843,14 +2124,18 @@ def check_stable_release_evidence(
         "tiers",
         "reviewer_signoff_path",
     }
+    if reviewer_only:
+        expected_promotion_keys.remove("reviewer_signoff_path")
+        expected_promotion_keys.add("reviewer_waiver_path")
     if set(promotion) != expected_promotion_keys:
         errors.append(
             "stable promotion manifest keys must be exactly "
             f"{sorted(expected_promotion_keys)}"
         )
 
-    if promotion.get("schema_version") != "1.2":
-        errors.append("stable promotion manifest schema_version must be '1.2'")
+    expected_schema = "1.3" if reviewer_only else "1.2"
+    if promotion.get("schema_version") != expected_schema:
+        errors.append(f"stable promotion manifest schema_version must be {expected_schema!r}")
     if promotion.get("release_version") != package_version:
         errors.append("stable promotion manifest release_version must match package version")
     for field, contract_key in (
@@ -2198,6 +2483,10 @@ def check_stable_release_evidence(
             "stable live dogfood must use one identical evaluator harness commit "
             "across Tier 1 and Tier 2 baseline/candidate runs"
         )
+
+    if reviewer_only:
+        errors.extend(_check_reviewer_only_receipt(root, promotion, promotion_path))
+        return errors
 
     signoff_path = _resolve_repo_file(
         root,
@@ -2737,7 +3026,10 @@ def check_repository_contract(root: Path = ROOT) -> list[str]:
     manifest_path = root / "templates" / "route-manifest.json"
     if not manifest_path.is_file():
         return ["missing templates/route-manifest.json"]
-    manifest = _load_json(manifest_path)
+    try:
+        manifest = _load_strict_json(manifest_path, "repository route manifest")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        return [f"repository route manifest is unreadable: {exc}"]
     contract = manifest.get("repository_contract")
     if not isinstance(contract, dict):
         return ["route-manifest missing repository_contract"]
@@ -2756,7 +3048,12 @@ def check_repository_contract(root: Path = ROOT) -> list[str]:
     else:
         if contract.get("version") != stable_gate.get("required_candidate_version"):
             errors.append("repository_contract.version must match the frozen candidate version")
-        override_contract = stable_gate.get("maintainer_override")
+        reviewer_policy_present = "reviewer_only_waiver" in stable_gate
+        if reviewer_policy_present:
+            errors.extend(_check_reviewer_only_policy(stable_gate, package_version))
+        override_contract = stable_gate.get(
+            "reviewer_only_waiver" if reviewer_policy_present else "maintainer_override"
+        )
         expected_stable = (
             override_contract.get("allowed_release_version")
             if isinstance(override_contract, dict)
@@ -5026,6 +5323,10 @@ def main(argv: list[str] | None = None) -> int:
         waiver_errors = check_release_waiver(
             args.require_release_waiver,
             args.release_tag,
+            expected_candidate_commit=args.candidate_commit,
+            expected_baseline_commit=args.baseline_commit,
+            expected_candidate_tag_object=args.candidate_tag_object,
+            expected_baseline_tag_object=args.baseline_tag_object,
         )
         if waiver_errors:
             print("check_contract release waiver FAILED:", file=sys.stderr)
