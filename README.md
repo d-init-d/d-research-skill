@@ -2,25 +2,46 @@
 
 ![D Research — evidence-grounded research for AI agents](.github/assets/d-research-readme.png)
 
-> **v3.11.0** · Claim-level verified grounding. Install the versioned runtime archive after GitHub release assets and SHA-256 checksums are published. See [release notes](docs/release-v3.11.0.md).
-
-**Production-grade research skill for AI agents: search, browser automation, APIs, archives, extraction, evidence ledgers, and reproducible evals.**
-
-[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
-[![Release](https://img.shields.io/github/v/release/d-init-d/d-research-skill?sort=semver)](https://github.com/d-init-d/d-research-skill/releases)
-[![Self-test](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml/badge.svg)](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml)
+[![CI](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml/badge.svg?branch=main)](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml)
+[![Latest stable release](https://img.shields.io/github/v/release/d-init-d/d-research-skill?sort=semver)](https://github.com/d-init-d/d-research-skill/releases/latest)
+[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](LICENSE)
 [![Link check](https://github.com/d-init-d/d-research-skill/actions/workflows/link-check.yml/badge.svg)](https://github.com/d-init-d/d-research-skill/actions/workflows/link-check.yml)
 
-Vietnamese docs: [README.vi.md](README.vi.md)
+**Turn a research question into a cited report. Trace a claim from the sentence you read to the captured source, see competing evidence and check what remains unresolved.**
 
-> D Research turns ad hoc agent research into an auditable workflow: plan the question, discover sources, collect public evidence, extract structured data, resolve citations, write a ledger, pass synthesis-readiness gates, and verify the result with offline benchmarks.
+[Tiếng Việt](README.vi.md) · [v3.11.0](https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0) · [Changelog](CHANGELOG.md) · [Contribute](https://github.com/d-init-d/d-research-skill/blob/main/CONTRIBUTING.md) · [Security](https://github.com/d-init-d/d-research-skill/blob/main/SECURITY.md)
+
+Source available for non-commercial use with attribution · [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+
+## Quick start
+
+Download `d-research-3.11.0-runtime.tar.gz` and its `.sha256` file from [the release](https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0). In a fresh project directory with both files, use Bash on Linux and Python 3.10+ to install the skill and create your first evidence ledger.
+
+```
+set -eu
+sha256sum -c d-research-3.11.0-runtime.tar.gz.sha256
+mkdir -p .agents/skills
+test ! -e .agents/skills/d-research
+tar -xzf d-research-3.11.0-runtime.tar.gz -C .agents/skills
+test -f .agents/skills/d-research/SKILL.md
+mkdir review-demo
+python3 .agents/skills/d-research/scripts/evidence_ledger.py init --out review-demo/evidence.csv
+```
+
+Look for `created review-demo/evidence.csv`. Open the CSV to see 37 column headers and no evidence rows yet. This step runs locally and collects no sources.
+
+### Try a technical comparison
+
+> Use D Research to compare two browser automation tools for a weekly accessibility check. Check their public documentation and community reports. Show me the plan first. Record the source and date for each finding, and flag anything you could not verify.
+
+**Illustrative report entry** · “Browser support is documented. Reliability on our weekly workload remains untested.” Keep those conclusions separate so a citation for one cannot silently support the other.
+
+[Windows and other hosts](#installation) · [Worked technical survey](examples/technical-research.md) · [Helper commands](#running-the-optional-scripts)
 
 Looking for the prebuilt multi-agent version? See
 [D Research Ultra](https://github.com/d-init-d/d-research-ultra-skill),
 which builds on this core skill and adds a runtime-neutral orchestrator
 plus six ready-to-register worker roles.
-
----
 
 ## At a glance
 
@@ -99,91 +120,7 @@ The skill is organised around eight research lifecycle pillars. Each pillar is a
 | 6 | **report** | Render a structured report (Markdown / PDF / DOCX / HTML); lint claim coverage. | `references/report-generation.md`, `scripts/report_render.py`, `templates/report-template.md` |
 | 7 | **audit** | Sign the evidence ledger (HMAC-SHA256), export PROV-O JSON-LD, check reproducibility, capture run metadata. | `references/evidence-ledger.md`, `scripts/evidence_ledger.py sign / verify / prov-export`, `references/reproducibility-checklist.md`, `scripts/run_metadata.py` |
 
-v3.11.0 introduces strict capture-bound claim grounding, v1 grounding sidecars, compound-claim verification and no-write revalidation; malformed sidecars fail closed without optional `jsonschema`. The reviewed candidate passed 27/27 actual checks, including 202 pytest tests and 27 subtests. Human independent GitHub review and live comparative dogfood were not performed; the final owner authorization and all non-waivable gates remain mandatory. The inherited report `generator.version` fallback may show 3.4.1; use package version and verified artifact identity. See [v3.11.0 release notes](docs/release-v3.11.0.md).
-
-v3.10.0 is the preceding stable release. It adds file-locked concurrent `append`, `merge`, `import-payload`, and `causal-export` plus `ledger_shard` handoff orchestration (`evidence_ledger.py`, `research_plan.py`, `adapters/subagent-handoff.md`), zero-key `github`/`arxiv`/`semantic-scholar`/`europepmc` + `tavily`/`serper` `--federated-profile` search (`web_search.mjs`), bilingual EN↔VI & canonical quantity grounding (`source_grounding.py`), general metric-context reconciliation (`reconciliation.py`), `gemini`/`ollama` embeddings with `lexical_fallback` signaling (`embed_corpus.py`), macro `prepare`/`verify-research`/`verify-release` commands, and host guides (`adapters/antigravity.md`, `adapters/gemini-task.md`). See [v3.10.0 release notes](docs/release-v3.10.0.md).
-
-v3.9.0 is the previous stable release. It hardens contraction negation and multi-sentence/percent grounding in `source_grounding.py`, adds publisher-domain clustering and metadata-backed evidence assessment in `lineage_tracker.py`, fixes NFC normalization, 1-char Vietnamese syllables, and 2-letter acronyms in `harvest_terms.py`, aligns `"intact"`/`"live_intact"` and documentary 37-column validation in `evidence_ledger.py` and `investigation_policy.py`, detects same-branch ledger contradictions in `reconciliation.py`, and unifies Node CLI `--help`, positional URLs, and structured `browser_launch_failure` diagnostics. See [v3.9.0 release notes](docs/release-v3.9.0.md).
-
-v3.8.0 introduced zero-key `openalex`, `crossref`, bilingual `wikipedia`, and `hn-algolia` federated search, short-syllable Vietnamese bigrams, ledger-native reconciliation, automated lineage analysis, paraphrase grounding CLI, and hybrid BM25+semantic retrieval. See [v3.8.0 release notes](docs/release-v3.8.0.md).
-
-v3.7.0 added 3-tier Browser-First routing, DRS-1.1 host-browser evidence integration, `--federated` multi-provider search merging, capture-driven term harvesting, equalized Round-1 dual-track execution, and expanded EN/VI reconciliation. See [v3.7.0 release notes](docs/release-v3.7.0.md).
-
-v3.6.0 introduced explicit search outcome envelopes, DNS-pinned HTTP across redirects, host/MCP result artifact import, and opt-in CDP task page ownership. See [v3.6.0 release notes](docs/release-v3.6.0.md).
-
-v3.5.0 added mandatory documentary and social branches, deep Playwright interaction, hash-bound execution evidence, and fail-closed coverage gates. See the [v3.5.0 release notes](docs/release-v3.5.0.md).
-
-v3.4.0 is the previous stable monotonic capability expansion:
-existing commands, routes, ledger widths, and recorded no-config defaults
-remain valid, while API collection gains opt-in pagination config and explicit
-mutation methods, archival and metadata handling gain truthful interfaces and
-stronger redaction, downstream consumers gain a machine-readable interop
-contract, and installers gain `full` and `runtime` artifacts deterministic for
-identical source bytes. See
-[`docs/release-v3.4.0.md`](docs/release-v3.4.0.md).
-
-v3.3.0 is the previous stable investigation-policy release. It added executable
-`R0`-`R4` scopes, scope-bound plan dispatch, the 37-column policy-aware ledger,
-platform-neutral social classification, separate non-official lead output,
-leak-aware reporting, and verified self-exposure handling. See
-[`docs/release-v3.3.0.md`](docs/release-v3.3.0.md).
-
-v3.2.1 is the previous stable release of three production-capable optional upgrades:
-semantic retrieval, rich citation export, and language detection. Semantic
-retrieval now prefers
-local sentence-transformers and uses deterministic built-in lexical retrieval
-when the optional model backend is unavailable; citation export
-supports validated article, book, and conference metadata; language detection
-can use deterministic local `langdetect`. The stable tree promotes the exact
-v3.2.1-rc.2 candidate without executable, dependency, workflow, route, or
-package-path drift. See
-[`docs/release-v3.2.1.md`](docs/release-v3.2.1.md).
-
-v3.2.0 is the production-ready schema-2.0 release. It includes immutable
-approval fingerprints, portable output locking, canonical checklist IDs,
-fail-closed report signatures, strict eval manifests, and browser-wide
-read-only/resource budgets. Its release record transparently documents the
-maintainer-authorized external-assurance waivers while retaining annotated
-tags, 23/23 local checks, exact-SHA cross-platform CI, RC ancestry, archive
-replay, SHA-256 validation, and provenance. See
-[`docs/release-v3.2.0.md`](docs/release-v3.2.0.md).
-Existing v3.1.1 workspaces should follow the tested
-[`docs/upgrade-v3.1.1-to-v3.2.0.md`](docs/upgrade-v3.1.1-to-v3.2.0.md).
-
-v3.1.1 hardens the skill metadata surface by expressing the `SKILL.md`
-description as YAML block scalar syntax. The trigger text is unchanged, but
-parsers that are strict about colon-bearing plain scalars can now read the
-frontmatter more reliably.
-
-v3.1.0 polishes the public release surface: release notes now use a consistent
-product-title plus `vX.Y.Z Release Notes` subtitle pattern, eval documentation
-matches the 52-task / 26-class frontier bench, and small duplicate-reference
-noise has been removed.
-
-v3.0.6 turns register/jargon recall into an executable, regression-protected
-capability with `scripts/harvest_terms.py` and a two-task
-`register-jargon-recall` frontier bench class.
-
-v3.0.5 adds the register- and jargon-aware recall companion: a zero-maintenance
-process for harvesting live vocabulary from fresh results, walking the register
-ladder both ways, and treating discovered terms as leads rather than evidence.
-
-v3.0.3 expands Step 0 into a stronger classification controller. Agents can now
-route due diligence / investigation, policy / standards analysis, and creative /
-cultural research as first-class research shapes, with completeness-first depth
-for audit-grade, risk-heavy, or "speed is not important" work.
-
-v3.0.2 adds a Step 0 research-intake layer before discovery. Agents classify
-the request with multi-label routing before they search, so person, scientific,
-dataset, URL, high-stakes, multilingual, and long-horizon tasks enter the right
-branch from the start.
-
-v3.0.1 adds a portable execution-gate layer between analysis and final
-synthesis. The gates harden source mapping, recall, basin coverage,
-date/identity discipline, claim verification, and final readiness while keeping
-subagents optional and domain-specific discovery opt-in.
-
-For the full release history see [CHANGELOG.md](CHANGELOG.md).
+[Release history](CHANGELOG.md) · [Migration from v3.1.1 to v3.2.0](docs/upgrade-v3.1.1-to-v3.2.0.md)
 
 ---
 
@@ -565,7 +502,7 @@ D Research does not store API keys, model routing, or provider credentials. Conf
 
 ---
 
-## Quick start
+## Using the skill and helpers
 
 ### As an agent skill
 
@@ -574,7 +511,7 @@ checksummed `runtime` release artifact with the commands above, either beside
 your project or under its `.agents/skills/` discovery root. Repository cloning
 is not an end-user installation path. Maintainers who need the complete source,
 evaluation, and release-verification surface can install the separately
-published `source` profile.
+published `full` profile.
 
 The agent then reads `SKILL.md` and follows the workflow. No installation, no environment variables, no API keys are required to use the skill itself — only specific scripts (below) need a runtime.
 

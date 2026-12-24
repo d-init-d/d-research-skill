@@ -8,6 +8,22 @@ markdown-aware agent runtime.
 Most contributions will fall into one of five categories. This guide
 explains the conventions for each.
 
+## Start with a small example
+
+Use the [issue templates](https://github.com/d-init-d/d-research-skill/issues/new/choose) for ordinary bugs and feature requests. Use public or synthetic input and name the research route. Omit private URLs, browser profiles, original captures and unsanitized ledgers. For a sensitive report, follow the [security policy](https://github.com/d-init-d/d-research-skill/blob/main/SECURITY.md).
+
+Work on a topic branch from `main`. In your pull request, describe what readers or agents will do differently. Include the exact checks you ran and any missing prerequisites. For an example, identify the input, expected artifact and whether the result is illustrative or observed.
+
+From a full source checkout, run these checks for documentation and package changes with Node.js, npm and Python 3.10+.
+
+```bash
+npm run refs:check
+npm run docs:check
+npm run package:check
+```
+
+Check both README languages when updating installation commands. The runtime archive contains a subset of the full checkout, so verify any end-user instructions against the release profile they describe.
+
 ## Repository layout
 
 ```
