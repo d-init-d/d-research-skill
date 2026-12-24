@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-12-24
+
+Reviewed stable-version promotion of v3.11.0-rc.2; final publication remains conditional on signed tags, owner authorization, exact CI and artifact provenance. Runtime and dependency graph are unchanged after the reviewed candidate.
+
+- Bind reportable claims to capture/source/activity identity and verified snapshot bytes through the v1 grounding-bindings contract.
+- Distinguish evidence integrity from semantic support, check compound claims per clause and keep strict verify-only consumers fail-closed without silent regeneration.
+- Reject malformed binding structures even when optional `jsonschema` is unavailable; align regression fixtures with verified-capture requirements.
+- Exact candidate supplemental run 51503836597: 27/27 checks, 202 pytest tests and 27 subtests passed; actual Chromium smoke and npm audit passed. Exact-candidate and merged-main primary CI each passed 11/11 jobs; independent Astra technical review accepted the candidate.
+- Independent human GitHub review and the live comparative benchmark were not performed. The owner requested only these scoped waivers; the final authorization and all non-waivable gates remain mandatory. No statistical quality-gain claim.
+- Known inherited report generator metadata fallback: `generator.version` may report 3.4.1; use package version, source identity and artifact manifest for provenance.
+
+See [v3.11.0 release notes](docs/release-v3.11.0.md) for upgrading and limitations.
+
 ## [3.11.0-rc.2] - 2026-12-24
 
 - Freeze the existing maintainer-override schema for this release pair only. The repository owner requested waiving independent human review and live dogfood, conditional on separate agent review. No live benchmark completion or independent human approval is claimed.
@@ -1715,7 +1728,8 @@ git push origin v2.1.0 bench/v2.1 v3.0.0
   evidence-ledger schema, anti-bot fallback chain, citation export,
   systematic-review protocol, and PRISMA flow template.
 
-[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.11.0-rc.2...HEAD
+[Unreleased]: https://github.com/d-init-d/d-research-skill/compare/v3.11.0...HEAD
+[3.11.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0
 [3.11.0-rc.2]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0-rc.2
 [3.11.0-rc.1]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0-rc.1
 [3.10.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.10.0
