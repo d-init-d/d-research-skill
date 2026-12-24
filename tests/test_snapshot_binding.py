@@ -106,11 +106,7 @@ def test_d10_unopened_url_rejection():
 
 
 def test_vdr02_legacy_ledger_missing_snapshot():
-    """VDR02: Report, ledger, and quote agree, but no physical snapshot artifact exists on disk.
-
-    Legacy reading succeeds; grants standard_verified assurance, NOT strict_verified.
-    In strict mode, gate fails closed.
-    """
+    """Missing bytes reject; readable legacy bytes are degraded, never strict."""
     import report_render
 
     with tempfile.TemporaryDirectory() as td:
@@ -126,56 +122,71 @@ def test_vdr02_legacy_ledger_missing_snapshot():
         report_text = "# Performance\n\nSystem latency is 12ms. [ref:C001]\n"
         (ws / "report.md").write_text(report_text, encoding="utf-8")
 
-        # Non-strict mode: legacy readable, standard_verified (not strict_verified)
-        spans_nonstrict, err_nonstrict = report_render.parse_report_spans(report_text, ws, [row], strict=False)
-        sidecar_nonstrict = report_render.generate_report_claims_sidecar(
-            ws, ws / "report.md", [row], spans_nonstrict, strict=False, errors=err_nonstrict
-        )
-        assert sidecar_nonstrict["review_decision"]["status"] == "verified"
-        assert sidecar_nonstrict["review_decision"]["assurance_tier"] == "standard_verified"
-        assert sidecar_nonstrict["review_decision"]["assurance_tier"] != "strict_verified"
+        # A ledger-only assertion has no source bytes, even in non-strict mode.
+        for strict in (False, True):
+            spans, errors = report_render.parse_report_spans(report_text, ws, [row], strict=strict)
+            bindings = [b for span in spans for b in span.get("evidence_bindings", [])]
+            assert len(bindings) == 1
+            assert bindings[0]["claim_id"] == "C001"
+            assert bindings[0]["integrity_status"] == "missing"
+            assert "MISSING_CAPTURE_BINDING" in bindings[0]["reason_codes"]
+            assert bindings[0]["support_status"] == "insufficient"
+            sidecar = report_render.generate_report_claims_sidecar(
+                ws, ws / "report.md", [row], spans, strict=strict, errors=errors
+            )
+            assert sidecar["review_decision"]["status"] == "rejected"
+            assert sidecar["review_decision"]["assurance_tier"] == "degraded"
+            if strict:
+                assert any("MISSING_CAPTURE_BINDING" in e and "C001" in e for e in errors)
 
-        # Strict mode: missing snapshot file blocks verification
-        spans_strict, err_strict = report_render.parse_report_spans(report_text, ws, [row], strict=True)
-        assert any("MISSING_SNAPSHOT" in e for e in err_strict)
-        sidecar_strict = report_render.generate_report_claims_sidecar(
-            ws, ws / "report.md", [row], spans_strict, strict=True, errors=err_strict
-        )
-        assert sidecar_strict["review_decision"]["status"] == "rejected"
-        assert sidecar_strict["review_decision"]["assurance_tier"] == "degraded"
+        # Hash-matched legacy snapshot bytes are readable, but lack capture
+        # provenance. This positive control deliberately remains degraded.
+        raw = b"System latency is 12ms."
+        snapshot = ws / "evidence/C001.txt"
+        snapshot.parent.mkdir()
+        snapshot.write_bytes(raw)
+        row["content_hash"] = f"sha256:{hashlib.sha256(raw).hexdigest()}"
+        for strict in (False, True):
+            spans, errors = report_render.parse_report_spans(report_text, ws, [row], strict=strict)
+            bindings = [b for span in spans for b in span.get("evidence_bindings", [])]
+            assert len(bindings) == 1
+            assert bindings[0]["integrity_status"] == "legacy_unverified"
+            assert "LEGACY_UNVERIFIED" in bindings[0]["reason_codes"]
+            sidecar = report_render.generate_report_claims_sidecar(
+                ws, ws / "report.md", [row], spans, strict=strict, errors=errors
+            )
+            assert sidecar["review_decision"]["status"] == ("rejected" if strict else "verified")
+            assert sidecar["review_decision"]["assurance_tier"] == "degraded"
+            if strict:
+                assert any("LEGACY_UNVERIFIED" in e and "C001" in e for e in errors)
+            else:
+                assert not errors
+        assert snapshot.read_bytes() == raw
 
 
 def test_vdr03_valid_snapshot_byte_binding():
-    """VDR03: Valid snapshot file on disk with correct digest and exact quote match.
-
-    Positive verification grants strict_verified in strict gate.
-    """
+    """Actual capture provenance + correct bytes grant strict verified assurance."""
     import report_render
+    from test_upgrade_grounding_contract import _sha256, _write_capture_workspace
 
     with tempfile.TemporaryDirectory() as td:
         ws = Path(td)
-        snap_content = "The database cluster maintains 99.999% uptime."
-        snap_dir = ws / "evidence"
-        snap_dir.mkdir(parents=True)
-        snap_file = snap_dir / "C001.txt"
-        snap_file.write_text(snap_content, encoding="utf-8")
-        h = f"sha256:{hashlib.sha256(snap_content.encode('utf-8')).hexdigest()}"
-
+        raw = b"The database cluster maintains 99.999% uptime."
         row = {
-            "claim_id": "C001",
-            "claim": "The database cluster maintains 99.999% uptime.",
-            "evidence": snap_content,
-            "quote_or_anchor": "99.999% uptime",
-            "source_url": "https://example.com/db-status",
-            "snapshot_path": "evidence/C001.txt",
-            "content_hash": h,
-            "confidence": "high",
+            "claim_id": "C001", "claim": raw.decode(), "evidence": raw.decode(),
+            "quote_or_anchor": "99.999% uptime", "source_url": "https://example.com/db-status",
+            "content_hash": _sha256(raw), "prov_activity_id": "act-1", "confidence": "high",
         }
         report_text = "# System Status\n\nThe database cluster maintains 99.999% uptime. [ref:C001]\n"
-        (ws / "report.md").write_text(report_text, encoding="utf-8")
-
+        _write_capture_workspace(ws, rows=[row], report_md=report_text, captures=[
+            ("cap-1", "src-1", "act-1", row["source_url"], "evidence/C001.txt", raw),
+        ])
         spans, errors = report_render.parse_report_spans(report_text, ws, [row], strict=True)
         assert not errors
+        bindings = [b for span in spans for b in span.get("evidence_bindings", [])]
+        assert len(bindings) == 1
+        assert bindings[0]["integrity_status"] == "verified"
+        assert bindings[0]["support_status"] == "supports"
         sidecar = report_render.generate_report_claims_sidecar(
             ws, ws / "report.md", [row], spans, strict=True, errors=errors
         )
@@ -186,57 +197,73 @@ def test_vdr03_valid_snapshot_byte_binding():
 
 
 def test_vdr04_snapshot_tamper_or_path_escape():
-    """VDR04: Snapshot path escapes workspace (path traversal) or snapshot bytes differ from declared digest.
-
-    Both must result in structured rejection; cannot get verified status.
-    """
+    """Structured integrity rejection targets escaped paths and changed capture bytes."""
     import report_render
+    from test_upgrade_grounding_contract import _sha256, _write_capture_workspace
 
     with tempfile.TemporaryDirectory() as td:
-        ws = Path(td)
-        # Part A: Path Traversal
+        root = Path(td)
+        outside = root / "outside.txt"
+        outside.write_bytes(b"Synthetic outside-workspace sentinel.")
+        ws = root / "workspace"
+        raw = b"Configuration details."
         traversal_row = {
-            "claim_id": "C001",
-            "claim": "Configuration details.",
-            "evidence": "Config data.",
-            "quote_or_anchor": "Config data.",
-            "source_url": "https://example.com/config",
-            "snapshot_path": "../../etc/shadow",
-            "confidence": "high",
+            "claim_id": "C001", "claim": raw.decode(), "evidence": raw.decode(),
+            "quote_or_anchor": raw.decode(), "source_url": "https://example.com/config",
+            "prov_activity_id": "act-1", "content_hash": _sha256(raw), "confidence": "high",
         }
         report_text = "# Config\n\nConfiguration details. [ref:C001]\n"
-        (ws / "report.md").write_text(report_text, encoding="utf-8")
+        _write_capture_workspace(ws, rows=[traversal_row], report_md=report_text, captures=[
+            ("cap-1", "src-1", "act-1", traversal_row["source_url"], "evidence/C001.txt", raw),
+        ])
+        # Valid baseline binding; then an explicit escaped-path mutation.
+        _, good_errors = report_render.parse_report_spans(report_text, ws, [traversal_row], strict=True)
+        assert not good_errors
+        traversal_row["snapshot_path"] = "../outside.txt"
         spans, errs = report_render.parse_report_spans(report_text, ws, [traversal_row], strict=True)
-        assert any("PATH_TRAVERSAL" in e for e in errs)
-
+        assert any("INVALID_SNAPSHOT_PATH" in e and "C001" in e for e in errs)
+        bindings = [b for span in spans for b in span.get("evidence_bindings", [])]
+        assert len(bindings) == 1
+        assert bindings[0]["claim_id"] == "C001"
+        assert bindings[0]["integrity_status"] == "invalid"
+        assert bindings[0]["support_status"] == "insufficient"
+        assert "INVALID_SNAPSHOT_PATH" in bindings[0]["reason_codes"]
         sidecar = report_render.generate_report_claims_sidecar(
             ws, ws / "report.md", [traversal_row], spans, strict=True, errors=errs
         )
         assert sidecar["review_decision"]["status"] == "rejected"
+        assert sidecar["review_decision"]["assurance_tier"] == "degraded"
+        assert outside.read_bytes() == b"Synthetic outside-workspace sentinel."
 
-        # Part B: Digest Tamper
-        (ws / "evidence").mkdir(parents=True, exist_ok=True)
-        (ws / "evidence" / "C002.txt").write_text("Actual content on disk", encoding="utf-8")
-        fake_hash = f"sha256:{hashlib.sha256(b'Tampered fake content').hexdigest()}"
+        # A separate genuine captured snapshot is tampered after recording its
+        # original bytes/hash. No malformed metadata is needed to force failure.
+        ws2 = root / "tamper-workspace"
+        raw2 = b"Actual content on disk."
         tamper_row = {
-            "claim_id": "C002",
-            "claim": "Actual content on disk.",
-            "evidence": "Actual content on disk",
-            "quote_or_anchor": "Actual content on disk",
-            "source_url": "https://example.com/source",
-            "snapshot_path": "evidence/C002.txt",
-            "content_hash": fake_hash,
-            "confidence": "high",
+            "claim_id": "C002", "claim": raw2.decode(), "evidence": raw2.decode(),
+            "quote_or_anchor": raw2.decode(), "source_url": "https://example.com/source",
+            "prov_activity_id": "act-2", "content_hash": _sha256(raw2), "confidence": "high",
         }
         report_text2 = "# Data\n\nActual content on disk. [ref:C002]\n"
-        (ws / "report2.md").write_text(report_text2, encoding="utf-8")
-        spans2, errs2 = report_render.parse_report_spans(report_text2, ws, [tamper_row], strict=True)
-        assert any("SNAPSHOT_TAMPER" in e for e in errs2)
-
+        _write_capture_workspace(ws2, rows=[tamper_row], report_md=report_text2, captures=[
+            ("cap-2", "src-2", "act-2", tamper_row["source_url"], "evidence/C002.txt", raw2),
+        ])
+        _, good_errors2 = report_render.parse_report_spans(report_text2, ws2, [tamper_row], strict=True)
+        assert not good_errors2
+        (ws2 / "evidence/C002.txt").write_bytes(b"Altered content on disk.")
+        spans2, errs2 = report_render.parse_report_spans(report_text2, ws2, [tamper_row], strict=True)
+        assert any("SNAPSHOT_DIGEST_MISMATCH" in e and "C002" in e for e in errs2)
+        bindings2 = [b for span in spans2 for b in span.get("evidence_bindings", [])]
+        assert len(bindings2) == 1
+        assert bindings2[0]["claim_id"] == "C002"
+        assert bindings2[0]["integrity_status"] == "mismatch"
+        assert bindings2[0]["support_status"] == "insufficient"
+        assert "SNAPSHOT_DIGEST_MISMATCH" in bindings2[0]["reason_codes"]
         sidecar2 = report_render.generate_report_claims_sidecar(
-            ws, ws / "report2.md", [tamper_row], spans2, strict=True, errors=errs2
+            ws2, ws2 / "report.md", [tamper_row], spans2, strict=True, errors=errs2
         )
         assert sidecar2["review_decision"]["status"] == "rejected"
+        assert sidecar2["review_decision"]["assurance_tier"] == "degraded"
 
 
 def test_vdr05_wrong_source_binding_rejection():
