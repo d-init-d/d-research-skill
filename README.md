@@ -1,5 +1,7 @@
 # D Research
 
+![D Research — evidence-grounded research for AI agents](.github/assets/d-research-readme.png)
+
 > **v3.11.0** · Claim-level verified grounding. Install the versioned runtime archive after GitHub release assets and SHA-256 checksums are published. See [release notes](docs/release-v3.11.0.md).
 
 **Production-grade research skill for AI agents: search, browser automation, APIs, archives, extraction, evidence ledgers, and reproducible evals.**
