@@ -1,0 +1,55 @@
+name: RC2 exact candidate supplemental verification
+
+on:
+  push:
+    branches: [verification/rc2-6f1ba0e]
+
+permissions:
+  contents: read
+
+jobs:
+  exact-27:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout exact coordination commit (runner only)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          path: coordination
+          persist-credentials: false
+          sparse-checkout: |
+            .github/release-verification
+            .github/workflows/rc2-exact-release-verification.yml
+          sparse-checkout-cone-mode: false
+      - name: Checkout exact candidate and its parent
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: 6f1ba0e21ae3363ff065096c5faea433370cadb1
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Set up Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '20'
+      - name: Execute all 27 checks and bind raw evidence to exact candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C coordination rev-parse HEAD)" = "$GITHUB_SHA"
+          python -B coordination/.github/release-verification/run_exact_27.py \
+            --candidate "$GITHUB_WORKSPACE/candidate" \
+            --output "$RUNNER_TEMP/rc2-exact-27-evidence"
+      - name: Preserve actual logs even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rc2-exact-27-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc2-exact-27-evidence
+          if-no-files-found: error
+          retention-days: 30
