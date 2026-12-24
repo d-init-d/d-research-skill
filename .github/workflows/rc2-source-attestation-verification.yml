@@ -1,0 +1,143 @@
+name: Exact RC2 source archive attestation verification
+
+on:
+  push:
+    branches: [verification/rc2-attestation-7a08a88]
+
+# No OIDC or write permission. This workflow verifies existing public artifacts.
+permissions:
+  actions: read
+  contents: read
+  attestations: read
+
+jobs:
+  verify-existing-attestation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_REPO: d-init-d/d-research-skill
+      EXPECTED_TAG: v3.11.0-rc.2
+      EXPECTED_COMMIT: 7a08a88ab6c918f85a02e2ad2ffc26cd451fe87f
+      EXPECTED_TAG_OBJECT: 1809d74db19526ac6974b45ff37837f5d42b43ae
+      EXPECTED_SOURCE_RUN: '51516339939'
+      EXPECTED_SOURCE_ATTEMPT: '1'
+      EXPECTED_ARTIFACT_ID: '17740346110'
+      EXPECTED_ZIP_BYTES: '1418069'
+      EXPECTED_ZIP_SHA: 99455762b2fca743c4f41d61851b622e9cfbc3e92552efbb7bc0864057337474
+      EXPECTED_ARCHIVE_SHA: fd30def1242b07484d02103c441b06a96d7a770c192d3eb87cefb0ccdebe37f9
+      EXPECTED_SIGNER: d-init-d/d-research-skill/.github/workflows/release-attest.yml
+    steps:
+      - name: Prepare isolated official, checksum-verified GitHub CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$EXPECTED_REPO"
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/verification/rc2-attestation-7a08a88
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/attestation-evidence" "$RUNNER_TEMP/attestation-work/bin" "$RUNNER_TEMP/attestation-work/home" "$RUNNER_TEMP/attestation-work/gh-config"
+          cd "$RUNNER_TEMP/attestation-work"
+          base=https://github.com/cli/cli/releases/download/v2.93.0/
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 "${base}gh_2.93.0_checksums.txt" -o gh_2.93.0_checksums.txt
+          printf '%s  %s\n' f62a3bc9dedc88262c9c2b56eb653cb3ded6bde8076bdbb151f4cce9c8729da5 gh_2.93.0_checksums.txt | sha256sum -c -
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 "${base}gh_2.93.0_linux_amd64.tar.gz" -o gh_2.93.0_linux_amd64.tar.gz
+          printf '%s  %s\n' 02d1290eba130e0b896f3709ffff22e1c75a51475ddb70476a85abc6b5807af0 gh_2.93.0_linux_amd64.tar.gz | sha256sum -c -
+          awk '$2=="gh_2.93.0_linux_amd64.tar.gz" {print}' gh_2.93.0_checksums.txt > selected-checksum.txt
+          test "$(wc -l < selected-checksum.txt)" -eq 1
+          sha256sum -c selected-checksum.txt
+          # Extract only the expected regular binary, not arbitrary tar paths.
+          python3 - <<'PY'
+          import tarfile, pathlib
+          with tarfile.open('gh_2.93.0_linux_amd64.tar.gz', 'r:gz') as t:
+              name='gh_2.93.0_linux_amd64/bin/gh'
+              matches=[m for m in t.getmembers() if m.name==name]
+              assert len(matches)==1 and matches[0].isfile()
+              p=pathlib.Path('bin/gh'); p.write_bytes(t.extractfile(matches[0]).read()); p.chmod(0o755)
+          PY
+          env -i PATH=/usr/bin:/bin HOME="$PWD/home" GH_CONFIG_DIR="$PWD/gh-config" GH_NO_UPDATE_NOTIFIER=1 "$PWD/bin/gh" --version > "$RUNNER_TEMP/attestation-evidence/gh-version.txt"
+          grep -F 'gh version 2.93.0 ' "$RUNNER_TEMP/attestation-evidence/gh-version.txt"
+          sha256sum gh_2.93.0_checksums.txt gh_2.93.0_linux_amd64.tar.gz bin/gh > "$RUNNER_TEMP/attestation-evidence/gh-download-sha256.txt"
+      - name: Verify actual source archive provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          GH_NO_UPDATE_NOTIFIER: '1'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime as dt, hashlib, json, os, pathlib, re, stat, subprocess, zipfile
+          e=os.environ; out=pathlib.Path(e['RUNNER_TEMP'])/'attestation-evidence'; work=pathlib.Path(e['RUNNER_TEMP'])/'attestation-work'; gh=work/'bin/gh'
+          repo=e['EXPECTED_REPO']; tag=e['EXPECTED_TAG']; commit=e['EXPECTED_COMMIT']; obj=e['EXPECTED_TAG_OBJECT']; run=int(e['EXPECTED_SOURCE_RUN']); attempt=int(e['EXPECTED_SOURCE_ATTEMPT']); aid=int(e['EXPECTED_ARTIFACT_ID']); signer=e['EXPECTED_SIGNER']
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          def require(ok,msg):
+              if not ok: raise RuntimeError(msg)
+          def dump(n,x): (out/n).write_text(json.dumps(x,indent=2,sort_keys=True)+'\n')
+          def load(b):
+              def pairs(items):
+                  d={}
+                  for k,v in items: require(k not in d,'duplicate JSON key: '+k); d[k]=v
+                  return d
+              return json.loads(b,object_pairs_hook=pairs)
+          # Token exists only in the isolated GitHub CLI child env; never stored or printed.
+          ge={'PATH':'/usr/bin:/bin','HOME':str(work/'home'),'GH_CONFIG_DIR':str(work/'gh-config'),'GH_TOKEN':e['GH_TOKEN'],'GH_PROMPT_DISABLED':'1','GH_NO_UPDATE_NOTIFIER':'1','GH_NO_EXTENSION_UPDATE_NOTIFIER':'1','LANG':'C.UTF-8'}
+          def api(path):
+              cp=subprocess.run([str(gh),'api','--hostname','github.com','--method','GET','-H','Accept: application/vnd.github+json',f'repos/{repo}/{path}'],env=ge,capture_output=True,timeout=120)
+              require(cp.returncode==0,'GitHub GET failed: '+path); return load(cp.stdout)
+          def tag_verified():
+              ref=api('git/ref/tags/'+tag); o=ref.get('object',{}); require(ref.get('ref')=='refs/tags/'+tag and o.get('type')=='tag' and o.get('sha')==obj,'wrong annotated tag object')
+              v=api('git/tags/'+obj); require(v.get('sha')==obj and v.get('tag')==tag and v.get('object',{}).get('type')=='commit' and v['object'].get('sha')==commit and v.get('verification',{}).get('verified') is True and v['verification'].get('reason')=='valid','wrong commit or unverified GitHub tag')
+              return {'tag':tag,'tag_object':obj,'commit':commit,'github_verified':True,'verification_reason':v['verification']['reason']}
+          tag_result=tag_verified(); dump('verified-tag-identity.json',tag_result)
+          source=api(f'actions/runs/{run}'); expected_path='.github/workflows/release-source-archive.yml'; path=source.get('path','')
+          require(source.get('id')==run and source.get('head_sha')==commit and source.get('head_branch')==tag and source.get('event')=='push' and source.get('status')=='completed' and source.get('conclusion')=='success' and source.get('run_attempt')==attempt and source.get('repository',{}).get('full_name')==repo and (path==expected_path or path.startswith(expected_path+'@')),'wrong source workflow run')
+          dump('source-run-identity.json',{'id':run,'attempt':attempt,'head_sha':commit,'head_branch':tag,'path':path,'conclusion':source['conclusion']})
+          artifact=api(f'actions/artifacts/{aid}'); ar=artifact.get('workflow_run',{})
+          require(artifact.get('id')==aid and artifact.get('name')=='source-archive-'+tag and artifact.get('expired') is False and artifact.get('size_in_bytes')==int(e['EXPECTED_ZIP_BYTES']) and artifact.get('digest')=='sha256:'+e['EXPECTED_ZIP_SHA'] and ar.get('id')==run and ar.get('head_sha')==commit and ar.get('head_branch')==tag,'wrong source ZIP metadata')
+          dump('source-artifact-identity.json',{'id':aid,'run_id':run,'name':artifact['name'],'digest':artifact['digest'],'size_in_bytes':artifact['size_in_bytes'],'head_sha':commit,'head_branch':tag})
+          # Download through the official read-only REST endpoint, not arbitrary user URLs.
+          zpath=work/'source.zip'; zp=subprocess.run([str(gh),'api','--hostname','github.com','--method','GET',f'repos/{repo}/actions/artifacts/{aid}/zip'],env=ge,capture_output=True,timeout=120)
+          require(zp.returncode==0 and len(zp.stdout)==int(e['EXPECTED_ZIP_BYTES']) and sha(zp.stdout)==e['EXPECTED_ZIP_SHA'],'unexpected source ZIP bytes'); zpath.write_bytes(zp.stdout)
+          archive_name='d-research-skill-'+tag+'.tar.gz'; checksum_name=archive_name+'.sha256'
+          with zipfile.ZipFile(zpath) as z:
+              names=z.namelist(); require(len(names)==3 and set(names)=={archive_name,checksum_name,'release-artifact.json'} and z.testzip() is None,'unexpected ZIP members/CRC')
+              require(all(not pathlib.PurePosixPath(i.filename).is_absolute() and '..' not in pathlib.PurePosixPath(i.filename).parts and not stat.S_ISLNK(i.external_attr>>16) and not i.is_dir() for i in z.infolist()),'unsafe ZIP member')
+              meta=load(z.read('release-artifact.json')); data=z.read(archive_name); checksum=z.read(checksum_name)
+              require(sha(data)==e['EXPECTED_ARCHIVE_SHA'],'raw source archive SHA mismatch')
+              require(checksum.decode('ascii').split()==[e['EXPECTED_ARCHIVE_SHA'],archive_name],'checksum does not bind expected archive')
+              expected={'schema_version':'1.0','repository':repo,'source_workflow':expected_path,'workflow_run_id':run,'workflow_run_attempt':attempt,'release_tag':tag,'release_commit':commit,'release_tag_object':obj,'archive_file':archive_name,'checksum_file':checksum_name,'archive_sha256':'sha256:'+e['EXPECTED_ARCHIVE_SHA']}
+              require(meta==expected,'release-artifact metadata mismatch'); (out/'release-artifact.json').write_bytes(z.read('release-artifact.json')); (out/checksum_name).write_bytes(checksum)
+          archive=work/archive_name; archive.write_bytes(data)
+          argv=[str(gh),'attestation','verify',str(archive),'--repo',repo,'--signer-workflow',signer,'--predicate-type','https://slsa.dev/provenance/v1','--deny-self-hosted-runners','--format','json']
+          start=dt.datetime.now(dt.timezone.utc).isoformat(); cp=subprocess.run(argv,env=ge,capture_output=True,timeout=180); finished=dt.datetime.now(dt.timezone.utc).isoformat()
+          (out/'attestation-verify.stdout.json').write_bytes(cp.stdout); (out/'attestation-verify.stderr.txt').write_bytes(cp.stderr)
+          execution={'argv':argv,'exit_code':cp.returncode,'started_at':start,'finished_at':finished,'stdout_sha256':'sha256:'+sha(cp.stdout),'stderr_sha256':'sha256:'+sha(cp.stderr),'source_archive_sha256':'sha256:'+sha(data),'source_zip_sha256':'sha256:'+sha(zp.stdout),'verification_workflow_run_id':e['GITHUB_RUN_ID'],'verification_workflow_run_attempt':e['GITHUB_RUN_ATTEMPT'],'verification_workflow_job':e['GITHUB_JOB'],'verification_workflow_sha':e['GITHUB_SHA'],'status':'FAILED_OR_UNVERIFIED'}
+          dump('attestation-execution.json',execution)
+          require(cp.returncode==0,'actual gh attestation verify failed; see retained raw streams')
+          result=load(cp.stdout); require(isinstance(result,list) and len(result)>0,'no cryptographically verified result')
+          # gh already verifies signature, signer workflow and predicate type; additionally bind exact subject digest.
+          matched=[]
+          for entry in result:
+              vr=entry.get('verificationResult',{}); statement=vr.get('statement',{}); subjects=statement.get('subject',[])
+              if statement.get('predicateType')=='https://slsa.dev/provenance/v1' and any(s.get('digest',{}).get('sha256')==e['EXPECTED_ARCHIVE_SHA'] for s in subjects): matched.append(entry)
+          require(len(matched)>0,'verified attestation lacks expected raw archive subject digest')
+          require(tag_verified()==tag_result,'tag changed during verification')
+          execution['status']='VERIFIED'; execution['verified_matching_results']=len(matched); dump('attestation-execution.json',execution)
+          print('Cryptographic attestation verification PASS for exact raw archive sha256:'+sha(data))
+          PY
+      - name: Hash retained evidence, including failure diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/attestation-evidence"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rc2-attestation-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/attestation-evidence
+          if-no-files-found: error
+          retention-days: 30
