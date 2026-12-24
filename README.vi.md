@@ -1,16 +1,42 @@
 # D Research (Tiếng Việt)
 
-> **v3.11.0** · Kiểm chứng chứng cứ theo từng claim. Chỉ cài gói runtime khi tài sản phát hành chính thức và SHA-256 đã được công bố. Xem [ghi chú phát hành](docs/release-v3.11.0.md).
+![D Research — evidence-grounded research for AI agents](.github/assets/d-research-readme.png)
 
-[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
-[![Release](https://img.shields.io/github/v/release/d-init-d/d-research-skill?sort=semver)](https://github.com/d-init-d/d-research-skill/releases)
-[![Self-test](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml/badge.svg)](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml)
+[![CI](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml/badge.svg?branch=main)](https://github.com/d-init-d/d-research-skill/actions/workflows/lint-and-self-test.yml)
+[![Latest stable release](https://img.shields.io/github/v/release/d-init-d/d-research-skill?sort=semver)](https://github.com/d-init-d/d-research-skill/releases/latest)
+[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](LICENSE)
+[![Link check](https://github.com/d-init-d/d-research-skill/actions/workflows/link-check.yml/badge.svg)](https://github.com/d-init-d/d-research-skill/actions/workflows/link-check.yml)
 
-**Skill nghiên cứu production-grade cho AI agent: web search, browser automation, API, archive, trích xuất dữ liệu, evidence ledger và benchmark tái lập.**
+**Từ câu hỏi nghiên cứu đến báo cáo có trích dẫn. Truy ngược từng nhận định về bản ghi nguồn, đối chiếu bằng chứng mâu thuẫn và xem phần nào còn bỏ ngỏ.**
 
-Tài liệu tiếng Anh đầy đủ nhất nằm ở [README.md](README.md). Bản tiếng Việt này là bản giới thiệu thực dụng cho người dùng Việt: đủ để hiểu sản phẩm, cài đặt, kiểm tra và quyết định có nên dùng trong workflow của mình không.
+[English](README.md) · [v3.11.0](https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0) · [Thay đổi](CHANGELOG.md) · [Đóng góp](https://github.com/d-init-d/d-research-skill/blob/main/CONTRIBUTING.md) · [Bảo mật](https://github.com/d-init-d/d-research-skill/blob/main/SECURITY.md)
 
-D Research biến research bằng agent từ kiểu "tìm nhanh rồi trả lời" thành một quy trình có kiểm chứng: phân loại dạng research trước khi tìm nguồn, lập kế hoạch câu hỏi, thu thập dữ liệu công khai hợp pháp, trích xuất nội dung, ghi evidence ledger, chạy quality gate trước khi kết luận, xử lý mâu thuẫn, dựng báo cáo có citation và giữ lại metadata để audit.
+Mã nguồn được cung cấp cho mục đích phi thương mại, cần ghi công · [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+
+## Bắt đầu nhanh
+
+Tải `d-research-3.11.0-runtime.tar.gz` và tệp `.sha256` tương ứng từ [trang phát hành](https://github.com/d-init-d/d-research-skill/releases/tag/v3.11.0). Đặt cả hai trong thư mục dự án mới, rồi dùng Bash trên Linux và Python 3.10+ để cài skill và tạo sổ bằng chứng.
+
+```
+set -eu
+sha256sum -c d-research-3.11.0-runtime.tar.gz.sha256
+mkdir -p .agents/skills
+test ! -e .agents/skills/d-research
+tar -xzf d-research-3.11.0-runtime.tar.gz -C .agents/skills
+test -f .agents/skills/d-research/SKILL.md
+mkdir review-demo
+python3 .agents/skills/d-research/scripts/evidence_ledger.py init --out review-demo/evidence.csv
+```
+
+Khi thấy `created review-demo/evidence.csv`, mở tệp CSV để xem 37 tiêu đề cột. Lệnh này chạy cục bộ, chưa thu thập nguồn hay ghi dòng bằng chứng nào.
+
+### Thử so sánh hai công cụ
+
+> Dùng D Research để so sánh hai công cụ tự động hóa trình duyệt cho việc kiểm tra khả năng tiếp cận hằng tuần. Hãy trình bày kế hoạch trước, sau đó đối chiếu tài liệu công khai và phản hồi cộng đồng. Ghi nguồn, ngày truy cập và những điểm chưa xác minh được.
+
+**Ví dụ minh họa** · “Tài liệu xác nhận trình duyệt được hỗ trợ. Độ ổn định khi chạy tác vụ hằng tuần của nhóm vẫn chưa được kiểm thử.” Tách hai nhận định để tránh dùng cùng một trích dẫn cho phần chưa được kiểm chứng.
+
+[Cài đặt trên Windows và các môi trường khác](#cài-đặt) · [Ví dụ khảo sát kỹ thuật](examples/technical-research.md)
 
 ## Tổng quan nhanh
 
@@ -64,89 +90,7 @@ Skill được tổ chức theo tám trụ vòng đời. Mỗi trụ là một b
 | 6 | **report** | Render báo cáo (Markdown / PDF / DOCX / HTML); lint claim coverage. | `references/report-generation.md`, `scripts/report_render.py` |
 | 7 | **audit** | Ký ledger (HMAC-SHA256), export PROV-O JSON-LD, kiểm tra reproducibility, ghi run metadata. | `references/evidence-ledger.md`, `scripts/evidence_ledger.py`, `scripts/run_metadata.py` |
 
-v3.11.0 bổ sung liên kết claim với capture đã kiểm chứng, sidecar grounding v1, kiểm tra từng mệnh đề trong claim phức hợp và xác minh lại không ghi đè chứng cứ. Dữ liệu binding sai cấu trúc bị từ chối kể cả khi thiếu `jsonschema`. Ứng viên qua 27/27 kiểm tra thực tế, gồm 202 bài pytest và 27 subtest. Chưa thực hiện đánh giá độc lập của người dùng GitHub hay benchmark so sánh live; vẫn cần xác nhận cuối cùng của chủ repo và mọi cổng phát hành bắt buộc. Metadata `generator.version` có thể hiện giá trị dự phòng 3.4.1; dùng package version và manifest đã xác minh để xác định phiên bản. Xem [release notes v3.11.0](docs/release-v3.11.0.md).
-
-v3.10.0 là bản stable liền trước. Bản này bổ sung `append` có khóa file, `merge`, `import-payload`, `causal-export` và điều phối `ledger_shard` (`evidence_ledger.py`, `research_plan.py`, `adapters/subagent-handoff.md`), tìm kiếm `--federated-profile` (`github`, `arxiv`, `semantic-scholar`, `europepmc`, `tavily`, `serper`), grounding song ngữ EN↔VI & chuẩn hóa đại lượng (`source_grounding.py`), đối chiếu theo ngữ cảnh chỉ số (`reconciliation.py`), embedding `gemini`/`ollama` kèm cảnh báo `lexical_fallback` (`embed_corpus.py`), lệnh gộp `prepare`/`verify-research`/`verify-release`, và adapter cho Antigravity/Gemini Task (`adapters/antigravity.md`, `adapters/gemini-task.md`). Xem [release notes v3.10.0](docs/release-v3.10.0.md).
-
-v3.9.0 là bản stable trước đó. Bản này sửa nhận diện phủ định viết tắt tiếng Anh và kiểm chứng đa câu/% trong `source_grounding.py`, thêm gom cụm theo domain gốc và đánh giá chứng cứ từ metadata ledger trong `lineage_tracker.py`, bổ sung chuẩn hóa NFC, âm tiết 1 ký tự và viết tắt 2 chữ cái trong `harvest_terms.py`, đồng bộ `"intact"`/`"live_intact"` và quy tắc kiểm tra ledger 37 cột cho nguồn tài liệu trong `evidence_ledger.py` và `investigation_policy.py`, phát hiện mâu thuẫn cùng nhánh trong `reconciliation.py`, và thống nhất CLI Node (`--help`, URL vị trí, JSON blocker khi thiếu Chromium). Xem [release notes v3.9.0](docs/release-v3.9.0.md).
-
-v3.8.0 bổ sung tìm kiếm liên hợp không cần key (`openalex`, `crossref`, `wikipedia` EN/VI, `hn-algolia`), thu hoạch thuật ngữ tiếng Việt 1-2 ký tự, đối chiếu trực tiếp từ CSV ledger, phân tích lineage, grounding theo ngữ nghĩa diễn giải và truy xuất lai BM25 + semantic. Xem [release notes v3.8.0](docs/release-v3.8.0.md).
-
-v3.7.0 bổ sung định tuyến Browser-First 3 tầng, nhật ký chứng cứ DRS-1.1 cho browser host, gộp tìm kiếm `--federated`, thu thập thuật ngữ từ capture và cân bằng hai nhánh documentary/social ngay vòng đầu. Xem [release notes v3.7.0](docs/release-v3.7.0.md).
-
-v3.6.0 bổ sung kết quả tìm kiếm tường minh, kiểm soát DNS/peer SSRF và tái sử dụng tab CDP có chọn lọc. Xem [release notes v3.6.0](docs/release-v3.6.0.md).
-
-v3.5.0 thêm hai nhánh documentary và social bắt buộc, thao tác Playwright sâu, bằng chứng thực thi có hash và coverage gate fail-closed. Xem
-[release notes v3.5.0](docs/release-v3.5.0.md).
-
-v3.4.0 là bản stable trước đó và là một bản mở rộng khả năng theo nguyên tắc
-monotonic: mọi command, route, độ rộng ledger và default không-config đã được
-baseline ghi nhận vẫn hợp lệ. Bản này thêm config phân trang opt-in, HTTP method
-ghi tường minh, giao diện lưu trữ đúng với code, redaction metadata mạnh hơn,
-interop contract và artifact `full`/`runtime` deterministic khi source byte
-giống nhau. Xem [`docs/release-v3.4.0.md`](docs/release-v3.4.0.md).
-
-v3.3.0 là bản stable trước đó về policy điều tra. Bản này đã thêm tier
-`R0`-`R4`, khóa scope vào plan bằng hash, ledger 37 cột, phân loại social không
-phụ thuộc platform, tách lead phi chính thống, xử lý nguồn rò rỉ theo từng lớp
-và self-exposure audit có xác minh. Xem
-[`docs/release-v3.3.0.md`](docs/release-v3.3.0.md).
-
-v3.2.1 là bản stable trước đó, nâng ba nhánh optional lên backend production: semantic
-retrieval, citation export giàu metadata và language detection. Semantic
-retrieval ưu
-tiên sentence-transformers cục bộ và dùng fallback lexical deterministic tích
-hợp sẵn khi chưa cài backend model; citation export hỗ
-trợ metadata đã validate cho article, book và conference; language detection có
-thể dùng `langdetect` cục bộ với kết quả deterministic. Cây stable promote đúng
-candidate v3.2.1-rc.2 mà không thay đổi executable, dependency, workflow, route
-hay package path. Xem
-[`docs/release-v3.2.1.md`](docs/release-v3.2.1.md).
-
-v3.2.0 là bản production-ready của workflow schema 2.0. Bản này có fingerprint
-bất biến cho approval, khóa output portable, checklist có ID chuẩn, report
-signature fail-closed, eval manifest nghiêm ngặt và budget read-only/tài nguyên
-trên toàn browser. Hồ sơ release ghi minh bạch các waiver bảo đảm bên ngoài do
-maintainer phê duyệt; các gate annotated tag, 23/23 kiểm thử cục bộ, CI đa nền
-tảng đúng SHA, RC ancestry, archive replay, SHA-256 và provenance đều đã pass.
-Xem [`docs/release-v3.2.0.md`](docs/release-v3.2.0.md).
-Workspace v3.1.1 nên nâng cấp theo hướng dẫn đã có fixture kiểm thử tại
-[`docs/upgrade-v3.1.1-to-v3.2.0.md`](docs/upgrade-v3.1.1-to-v3.2.0.md).
-
-v3.1.1 làm chắc hơn bề mặt metadata của skill bằng cách biểu diễn
-`description` trong `SKILL.md` theo cú pháp YAML block scalar. Nội dung trigger
-không đổi, nhưng các parser nghiêm ngặt với plain scalar có dấu hai chấm sẽ đọc
-frontmatter ổn định hơn.
-
-v3.1.0 làm sạch bề mặt release công khai: release notes dùng thống nhất pattern
-tiêu đề sản phẩm + subtitle `vX.Y.Z Release Notes`, tài liệu eval khớp bench
-52 task / 26 class, và loại bỏ nhiễu duplicate reference nhỏ.
-
-v3.0.6 biến register/jargon recall thành capability có công cụ và có bench:
-`scripts/harvest_terms.py` thực thi rule lặp qua ≥2 nguồn độc lập, và frontier
-bench có class `register-jargon-recall` gồm 2 task để chống regression.
-
-v3.0.5 thêm register- and jargon-aware recall companion: quy trình
-zero-maintenance để harvest vocabulary sống từ kết quả tươi, đi register ladder
-hai chiều, và coi term đã học là lead chứ không phải evidence.
-
-v3.0.3 nâng Step 0 thành controller phân loại mạnh hơn: due diligence /
-investigation, policy / standards analysis, và creative / cultural research trở
-thành các research shape hạng nhất. Agent cũng có chế độ completeness-first cho
-các task audit-grade, nhiều rủi ro, red-flag hoặc khi user nói tốc độ không quan
-trọng bằng độ chắc.
-
-v3.0.2 bổ sung Step 0 research intake: agent phân loại request theo nhiều nhãn
-trước khi mở nguồn, ví dụ fact / URL / người / academic / systematic review /
-dataset / API / kỹ thuật / high-stakes / multilingual / long-horizon. Mục tiêu
-là tránh chọn sai workflow ngay từ đầu.
-
-v3.0.1 bổ sung lớp execution gate portable trước bước tổng hợp cuối: kiểm
-source map, độ phủ nguồn, low-recall, single-basin, ngày/tháng/danh tính,
-evidence verification và synthesis readiness. Subagent vẫn là tùy chọn; nếu
-runtime không có subagent thì main agent tự chạy checklist.
-
-Lịch sử release đầy đủ xem [CHANGELOG.md](CHANGELOG.md).
+[Lịch sử phiên bản](CHANGELOG.md) · [Nâng cấp từ v3.1.1 lên v3.2.0](docs/upgrade-v3.1.1-to-v3.2.0.md)
 
 ## Tính năng chính
 

@@ -1775,3 +1775,183 @@ git push origin v2.1.0 bench/v2.1 v3.0.0
 [3.6.0-rc.3]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.6.0-rc.3
 
 [3.6.0]: https://github.com/d-init-d/d-research-skill/releases/tag/v3.6.0
+
+## Archived README notes
+
+These summaries preserve the original wording and release status at the time of writing. See the dated entries above for individual changes.
+
+<details>
+<summary>English</summary>
+
+v3.11.0 introduces strict capture-bound claim grounding, v1 grounding sidecars, compound-claim verification and no-write revalidation; malformed sidecars fail closed without optional `jsonschema`. The reviewed candidate passed 27/27 actual checks, including 202 pytest tests and 27 subtests. Human independent GitHub review and live comparative dogfood were not performed; the final owner authorization and all non-waivable gates remain mandatory. The inherited report `generator.version` fallback may show 3.4.1; use package version and verified artifact identity. See [v3.11.0 release notes](docs/release-v3.11.0.md).
+
+v3.10.0 is the preceding stable release. It adds file-locked concurrent `append`, `merge`, `import-payload`, and `causal-export` plus `ledger_shard` handoff orchestration (`evidence_ledger.py`, `research_plan.py`, `adapters/subagent-handoff.md`), zero-key `github`/`arxiv`/`semantic-scholar`/`europepmc` + `tavily`/`serper` `--federated-profile` search (`web_search.mjs`), bilingual EN↔VI & canonical quantity grounding (`source_grounding.py`), general metric-context reconciliation (`reconciliation.py`), `gemini`/`ollama` embeddings with `lexical_fallback` signaling (`embed_corpus.py`), macro `prepare`/`verify-research`/`verify-release` commands, and host guides (`adapters/antigravity.md`, `adapters/gemini-task.md`). See [v3.10.0 release notes](docs/release-v3.10.0.md).
+
+v3.9.0 is the previous stable release. It hardens contraction negation and multi-sentence/percent grounding in `source_grounding.py`, adds publisher-domain clustering and metadata-backed evidence assessment in `lineage_tracker.py`, fixes NFC normalization, 1-char Vietnamese syllables, and 2-letter acronyms in `harvest_terms.py`, aligns `"intact"`/`"live_intact"` and documentary 37-column validation in `evidence_ledger.py` and `investigation_policy.py`, detects same-branch ledger contradictions in `reconciliation.py`, and unifies Node CLI `--help`, positional URLs, and structured `browser_launch_failure` diagnostics. See [v3.9.0 release notes](docs/release-v3.9.0.md).
+
+v3.8.0 introduced zero-key `openalex`, `crossref`, bilingual `wikipedia`, and `hn-algolia` federated search, short-syllable Vietnamese bigrams, ledger-native reconciliation, automated lineage analysis, paraphrase grounding CLI, and hybrid BM25+semantic retrieval. See [v3.8.0 release notes](docs/release-v3.8.0.md).
+
+v3.7.0 added 3-tier Browser-First routing, DRS-1.1 host-browser evidence integration, `--federated` multi-provider search merging, capture-driven term harvesting, equalized Round-1 dual-track execution, and expanded EN/VI reconciliation. See [v3.7.0 release notes](docs/release-v3.7.0.md).
+
+v3.6.0 introduced explicit search outcome envelopes, DNS-pinned HTTP across redirects, host/MCP result artifact import, and opt-in CDP task page ownership. See [v3.6.0 release notes](docs/release-v3.6.0.md).
+
+v3.5.0 added mandatory documentary and social branches, deep Playwright interaction, hash-bound execution evidence, and fail-closed coverage gates. See the [v3.5.0 release notes](docs/release-v3.5.0.md).
+
+v3.4.0 is the previous stable monotonic capability expansion:
+existing commands, routes, ledger widths, and recorded no-config defaults
+remain valid, while API collection gains opt-in pagination config and explicit
+mutation methods, archival and metadata handling gain truthful interfaces and
+stronger redaction, downstream consumers gain a machine-readable interop
+contract, and installers gain `full` and `runtime` artifacts deterministic for
+identical source bytes. See
+[`docs/release-v3.4.0.md`](docs/release-v3.4.0.md).
+
+v3.3.0 is the previous stable investigation-policy release. It added executable
+`R0`-`R4` scopes, scope-bound plan dispatch, the 37-column policy-aware ledger,
+platform-neutral social classification, separate non-official lead output,
+leak-aware reporting, and verified self-exposure handling. See
+[`docs/release-v3.3.0.md`](docs/release-v3.3.0.md).
+
+v3.2.1 is the previous stable release of three production-capable optional upgrades:
+semantic retrieval, rich citation export, and language detection. Semantic
+retrieval now prefers
+local sentence-transformers and uses deterministic built-in lexical retrieval
+when the optional model backend is unavailable; citation export
+supports validated article, book, and conference metadata; language detection
+can use deterministic local `langdetect`. The stable tree promotes the exact
+v3.2.1-rc.2 candidate without executable, dependency, workflow, route, or
+package-path drift. See
+[`docs/release-v3.2.1.md`](docs/release-v3.2.1.md).
+
+v3.2.0 is the production-ready schema-2.0 release. It includes immutable
+approval fingerprints, portable output locking, canonical checklist IDs,
+fail-closed report signatures, strict eval manifests, and browser-wide
+read-only/resource budgets. Its release record transparently documents the
+maintainer-authorized external-assurance waivers while retaining annotated
+tags, 23/23 local checks, exact-SHA cross-platform CI, RC ancestry, archive
+replay, SHA-256 validation, and provenance. See
+[`docs/release-v3.2.0.md`](docs/release-v3.2.0.md).
+Existing v3.1.1 workspaces should follow the tested
+[`docs/upgrade-v3.1.1-to-v3.2.0.md`](docs/upgrade-v3.1.1-to-v3.2.0.md).
+
+v3.1.1 hardens the skill metadata surface by expressing the `SKILL.md`
+description as YAML block scalar syntax. The trigger text is unchanged, but
+parsers that are strict about colon-bearing plain scalars can now read the
+frontmatter more reliably.
+
+v3.1.0 polishes the public release surface: release notes now use a consistent
+product-title plus `vX.Y.Z Release Notes` subtitle pattern, eval documentation
+matches the 52-task / 26-class frontier bench, and small duplicate-reference
+noise has been removed.
+
+v3.0.6 turns register/jargon recall into an executable, regression-protected
+capability with `scripts/harvest_terms.py` and a two-task
+`register-jargon-recall` frontier bench class.
+
+v3.0.5 adds the register- and jargon-aware recall companion: a zero-maintenance
+process for harvesting live vocabulary from fresh results, walking the register
+ladder both ways, and treating discovered terms as leads rather than evidence.
+
+v3.0.3 expands Step 0 into a stronger classification controller. Agents can now
+route due diligence / investigation, policy / standards analysis, and creative /
+cultural research as first-class research shapes, with completeness-first depth
+for audit-grade, risk-heavy, or "speed is not important" work.
+
+v3.0.2 adds a Step 0 research-intake layer before discovery. Agents classify
+the request with multi-label routing before they search, so person, scientific,
+dataset, URL, high-stakes, multilingual, and long-horizon tasks enter the right
+branch from the start.
+
+v3.0.1 adds a portable execution-gate layer between analysis and final
+synthesis. The gates harden source mapping, recall, basin coverage,
+date/identity discipline, claim verification, and final readiness while keeping
+subagents optional and domain-specific discovery opt-in.
+
+</details>
+
+<details>
+<summary>Tiếng Việt</summary>
+
+v3.11.0 bổ sung liên kết claim với capture đã kiểm chứng, sidecar grounding v1, kiểm tra từng mệnh đề trong claim phức hợp và xác minh lại không ghi đè chứng cứ. Dữ liệu binding sai cấu trúc bị từ chối kể cả khi thiếu `jsonschema`. Ứng viên qua 27/27 kiểm tra thực tế, gồm 202 bài pytest và 27 subtest. Chưa thực hiện đánh giá độc lập của người dùng GitHub hay benchmark so sánh live; vẫn cần xác nhận cuối cùng của chủ repo và mọi cổng phát hành bắt buộc. Metadata `generator.version` có thể hiện giá trị dự phòng 3.4.1; dùng package version và manifest đã xác minh để xác định phiên bản. Xem [release notes v3.11.0](docs/release-v3.11.0.md).
+
+v3.10.0 là bản stable liền trước. Bản này bổ sung `append` có khóa file, `merge`, `import-payload`, `causal-export` và điều phối `ledger_shard` (`evidence_ledger.py`, `research_plan.py`, `adapters/subagent-handoff.md`), tìm kiếm `--federated-profile` (`github`, `arxiv`, `semantic-scholar`, `europepmc`, `tavily`, `serper`), grounding song ngữ EN↔VI & chuẩn hóa đại lượng (`source_grounding.py`), đối chiếu theo ngữ cảnh chỉ số (`reconciliation.py`), embedding `gemini`/`ollama` kèm cảnh báo `lexical_fallback` (`embed_corpus.py`), lệnh gộp `prepare`/`verify-research`/`verify-release`, và adapter cho Antigravity/Gemini Task (`adapters/antigravity.md`, `adapters/gemini-task.md`). Xem [release notes v3.10.0](docs/release-v3.10.0.md).
+
+v3.9.0 là bản stable trước đó. Bản này sửa nhận diện phủ định viết tắt tiếng Anh và kiểm chứng đa câu/% trong `source_grounding.py`, thêm gom cụm theo domain gốc và đánh giá chứng cứ từ metadata ledger trong `lineage_tracker.py`, bổ sung chuẩn hóa NFC, âm tiết 1 ký tự và viết tắt 2 chữ cái trong `harvest_terms.py`, đồng bộ `"intact"`/`"live_intact"` và quy tắc kiểm tra ledger 37 cột cho nguồn tài liệu trong `evidence_ledger.py` và `investigation_policy.py`, phát hiện mâu thuẫn cùng nhánh trong `reconciliation.py`, và thống nhất CLI Node (`--help`, URL vị trí, JSON blocker khi thiếu Chromium). Xem [release notes v3.9.0](docs/release-v3.9.0.md).
+
+v3.8.0 bổ sung tìm kiếm liên hợp không cần key (`openalex`, `crossref`, `wikipedia` EN/VI, `hn-algolia`), thu hoạch thuật ngữ tiếng Việt 1-2 ký tự, đối chiếu trực tiếp từ CSV ledger, phân tích lineage, grounding theo ngữ nghĩa diễn giải và truy xuất lai BM25 + semantic. Xem [release notes v3.8.0](docs/release-v3.8.0.md).
+
+v3.7.0 bổ sung định tuyến Browser-First 3 tầng, nhật ký chứng cứ DRS-1.1 cho browser host, gộp tìm kiếm `--federated`, thu thập thuật ngữ từ capture và cân bằng hai nhánh documentary/social ngay vòng đầu. Xem [release notes v3.7.0](docs/release-v3.7.0.md).
+
+v3.6.0 bổ sung kết quả tìm kiếm tường minh, kiểm soát DNS/peer SSRF và tái sử dụng tab CDP có chọn lọc. Xem [release notes v3.6.0](docs/release-v3.6.0.md).
+
+v3.5.0 thêm hai nhánh documentary và social bắt buộc, thao tác Playwright sâu, bằng chứng thực thi có hash và coverage gate fail-closed. Xem
+[release notes v3.5.0](docs/release-v3.5.0.md).
+
+v3.4.0 là bản stable trước đó và là một bản mở rộng khả năng theo nguyên tắc
+monotonic: mọi command, route, độ rộng ledger và default không-config đã được
+baseline ghi nhận vẫn hợp lệ. Bản này thêm config phân trang opt-in, HTTP method
+ghi tường minh, giao diện lưu trữ đúng với code, redaction metadata mạnh hơn,
+interop contract và artifact `full`/`runtime` deterministic khi source byte
+giống nhau. Xem [`docs/release-v3.4.0.md`](docs/release-v3.4.0.md).
+
+v3.3.0 là bản stable trước đó về policy điều tra. Bản này đã thêm tier
+`R0`-`R4`, khóa scope vào plan bằng hash, ledger 37 cột, phân loại social không
+phụ thuộc platform, tách lead phi chính thống, xử lý nguồn rò rỉ theo từng lớp
+và self-exposure audit có xác minh. Xem
+[`docs/release-v3.3.0.md`](docs/release-v3.3.0.md).
+
+v3.2.1 là bản stable trước đó, nâng ba nhánh optional lên backend production: semantic
+retrieval, citation export giàu metadata và language detection. Semantic
+retrieval ưu
+tiên sentence-transformers cục bộ và dùng fallback lexical deterministic tích
+hợp sẵn khi chưa cài backend model; citation export hỗ
+trợ metadata đã validate cho article, book và conference; language detection có
+thể dùng `langdetect` cục bộ với kết quả deterministic. Cây stable promote đúng
+candidate v3.2.1-rc.2 mà không thay đổi executable, dependency, workflow, route
+hay package path. Xem
+[`docs/release-v3.2.1.md`](docs/release-v3.2.1.md).
+
+v3.2.0 là bản production-ready của workflow schema 2.0. Bản này có fingerprint
+bất biến cho approval, khóa output portable, checklist có ID chuẩn, report
+signature fail-closed, eval manifest nghiêm ngặt và budget read-only/tài nguyên
+trên toàn browser. Hồ sơ release ghi minh bạch các waiver bảo đảm bên ngoài do
+maintainer phê duyệt; các gate annotated tag, 23/23 kiểm thử cục bộ, CI đa nền
+tảng đúng SHA, RC ancestry, archive replay, SHA-256 và provenance đều đã pass.
+Xem [`docs/release-v3.2.0.md`](docs/release-v3.2.0.md).
+Workspace v3.1.1 nên nâng cấp theo hướng dẫn đã có fixture kiểm thử tại
+[`docs/upgrade-v3.1.1-to-v3.2.0.md`](docs/upgrade-v3.1.1-to-v3.2.0.md).
+
+v3.1.1 làm chắc hơn bề mặt metadata của skill bằng cách biểu diễn
+`description` trong `SKILL.md` theo cú pháp YAML block scalar. Nội dung trigger
+không đổi, nhưng các parser nghiêm ngặt với plain scalar có dấu hai chấm sẽ đọc
+frontmatter ổn định hơn.
+
+v3.1.0 làm sạch bề mặt release công khai: release notes dùng thống nhất pattern
+tiêu đề sản phẩm + subtitle `vX.Y.Z Release Notes`, tài liệu eval khớp bench
+52 task / 26 class, và loại bỏ nhiễu duplicate reference nhỏ.
+
+v3.0.6 biến register/jargon recall thành capability có công cụ và có bench:
+`scripts/harvest_terms.py` thực thi rule lặp qua ≥2 nguồn độc lập, và frontier
+bench có class `register-jargon-recall` gồm 2 task để chống regression.
+
+v3.0.5 thêm register- and jargon-aware recall companion: quy trình
+zero-maintenance để harvest vocabulary sống từ kết quả tươi, đi register ladder
+hai chiều, và coi term đã học là lead chứ không phải evidence.
+
+v3.0.3 nâng Step 0 thành controller phân loại mạnh hơn: due diligence /
+investigation, policy / standards analysis, và creative / cultural research trở
+thành các research shape hạng nhất. Agent cũng có chế độ completeness-first cho
+các task audit-grade, nhiều rủi ro, red-flag hoặc khi user nói tốc độ không quan
+trọng bằng độ chắc.
+
+v3.0.2 bổ sung Step 0 research intake: agent phân loại request theo nhiều nhãn
+trước khi mở nguồn, ví dụ fact / URL / người / academic / systematic review /
+dataset / API / kỹ thuật / high-stakes / multilingual / long-horizon. Mục tiêu
+là tránh chọn sai workflow ngay từ đầu.
+
+v3.0.1 bổ sung lớp execution gate portable trước bước tổng hợp cuối: kiểm
+source map, độ phủ nguồn, low-recall, single-basin, ngày/tháng/danh tính,
+evidence verification và synthesis readiness. Subagent vẫn là tùy chọn; nếu
+runtime không có subagent thì main agent tự chạy checklist.
+
+</details>
